@@ -41,6 +41,7 @@
 #include "qemu/guest-random.h"
 #include "hw/core/nmi.h"
 #include "system/physmem.h"
+#include "system/address-spaces.h"
 #include "system/replay.h"
 #include "system/runstate.h"
 #include "migration/misc.h"
@@ -922,6 +923,65 @@ void qmp_pmemsave(uint64_t addr, uint64_t size, const char *filename,
 
 exit:
     fclose(f);
+}
+
+/* A live UI can span dozens of disjoint pages.  Reading them individually
+ * adds a monitor round trip per page and can mix widely separated frames.
+ * Bound both work and response size so the monitor can still service quit. */
+RamReadResult *qmp_x_query_ram(RamReadRangeList *ranges, Error **errp)
+{
+    g_autofree uint8_t *buffer = NULL;
+    RamReadRangeList *item;
+    RamReadResult *result;
+    size_t bytes = 0;
+    unsigned count = 0;
+    uint64_t end = 0;
+
+    if (migration_guest_ram_loading()) {
+        error_setg(errp, "Guest memory access not allowed during migration");
+        return NULL;
+    }
+    for (item = ranges; item; item = item->next) {
+        RamReadRange *r = item->value;
+
+        if (++count > 256 || !r->size || r->size > (1 << 20) - bytes ||
+            r->addr < end || r->addr > UINT64_MAX - r->size) {
+            error_setg(errp, "Invalid RAM read range %u", count);
+            return NULL;
+        }
+        end = r->addr + r->size;
+        bytes += r->size;
+    }
+    if (!bytes) {
+        error_setg(errp, "Empty RAM read");
+        return NULL;
+    }
+
+    buffer = g_malloc(bytes);
+    bytes = 0;
+    WITH_RCU_READ_LOCK_GUARD() {
+        for (item = ranges; item; item = item->next) {
+            RamReadRange *r = item->value;
+            hwaddr offset, len = r->size;
+            MemoryRegion *mr = address_space_translate(&address_space_memory,
+                                r->addr, &offset, &len, false,
+                                MEMTXATTRS_UNSPECIFIED);
+            const uint8_t *ptr;
+
+            if (len != r->size || !memory_region_is_ram(mr) ||
+                memory_region_is_rom(mr) || memory_region_is_ram_device(mr) ||
+                memory_region_is_protected(mr)) {
+                error_setg(errp, "Not ordinary RAM at 0x%" PRIx64, r->addr);
+                return NULL;
+            }
+            ptr = memory_region_get_ram_ptr(mr);
+            memcpy(buffer + bytes, ptr + offset, len);
+            bytes += len;
+        }
+    }
+    result = g_new0(RamReadResult, 1);
+    result->data = g_base64_encode(buffer, bytes);
+    return result;
 }
 
 void qmp_inject_nmi(Error **errp)

@@ -855,6 +855,45 @@
     'filename': 'str' } }
 
 ##
+# @RamReadRange:
+#
+# One range of ordinary guest RAM, in physical address order.
+#
+# @addr: Physical address of the first byte
+#
+# @size: Nonzero length in bytes
+#
+# Since: 11.1
+##
+{ 'struct': 'RamReadRange',
+  'data': { 'addr': 'uint64', 'size': 'uint32' } }
+
+##
+# @RamReadResult:
+#
+# @data: Concatenated bytes in request order, encoded as base64
+#
+# Since: 11.1
+##
+{ 'struct': 'RamReadResult', 'data': { 'data': 'str' } }
+
+##
+# @x-query-ram:
+#
+# Read a bounded scatter list in one monitor dispatch.  No guest stop,
+# files or MMIO.  Concurrent CPUs can change
+# the data, so clients must still verify consistency.
+#
+# @ranges: Up to 256 ascending, non-overlapping ranges, at most 1 MiB
+#     total.  Each range must fit one RAM mapping.
+#
+# Since: 11.1
+##
+{ 'command': 'x-query-ram',
+  'data': { 'ranges': ['RamReadRange'] },
+  'returns': 'RamReadResult' }
+
+##
 # @Memdev:
 #
 # Information about memory backend
