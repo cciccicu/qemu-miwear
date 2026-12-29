@@ -58,16 +58,21 @@ static QTestState *init_board(const char *profile, const char *chip, char **nand
     return qts;
 }
 
-static QDict *machine_dict(QTestState *s, const char *property)
+static QDict *object_dict(QTestState *s, const char *path, const char *property)
 {
     QDict *reply = qtest_qmp(s,
-        "{'execute':'qom-get','arguments':{'path':'/machine','property':%s}}",
-        property);
+        "{'execute':'qom-get','arguments':{'path':%s,'property':%s}}",
+        path, property);
     QDict *d = qdict_get_qdict(reply, "return");
 
     qobject_ref(d);
     qobject_unref(reply);
     return d;
+}
+
+static QDict *machine_dict(QTestState *s, const char *property)
+{
+    return object_dict(s, "/machine", property);
 }
 
 static void feed(QTestState *s, int channels, const char *pcm, bool success)
@@ -507,15 +512,33 @@ static void test_panel_reset(void)
 {
     g_autofree char *nand = NULL;
     QTestState *s = init_board("p65", "best1502p", &nand);
+    QDict *d;
 
     qtest_writel(s, GPIO2 + 4, 1);
     qtest_writel(s, GPIO2, 1);
     dsi_write(s, 0x1105); /* sleep out */
     dsi_write(s, 0x2905); /* display on */
     dsi_write(s, 0x3905); /* idle */
+    dsi_write(s, 0x3505);
+    dsi_write(s, 0x205315);
+    dsi_write(s, 0x525115);
+    qtest_clock_step(s, 40000000);
+    d = object_dict(s, "/machine/lcdc", "display-status");
+    g_assert_true(qdict_get_bool(d, "idle"));
+    g_assert_cmpint(qdict_get_int(d, "brightness"), ==, 0x52);
+    g_assert_cmpint(qdict_get_int(d, "control_display"), ==, 0x20);
+    g_assert_cmpint(qdict_get_int(d, "te_pulses"), >, 0);
+    qobject_unref(d);
     g_assert_true(qtest_qom_get_bool(s, "/machine/lcdc", "panel-visible"));
     qtest_writel(s, LCDC + 0x224, 1);
     qtest_writel(s, GPIO2 + 0xc, 1);
+    d = object_dict(s, "/machine/lcdc", "display-status");
+    g_assert_true(qdict_get_bool(d, "frame_busy"));
+    g_assert_true(qdict_get_bool(d, "reset_low"));
+    g_assert_false(qdict_get_bool(d, "idle"));
+    g_assert_false(qdict_haskey(d, "brightness"));
+    g_assert_false(qdict_haskey(d, "control_display"));
+    qobject_unref(d);
     g_assert_false(qtest_qom_get_bool(s, "/machine/lcdc", "panel-visible"));
     dsi_write(s, 0x1105);
     dsi_write(s, 0x2905);
@@ -532,10 +555,57 @@ static void test_panel_reset(void)
     unlink(nand);
 }
 
+static void test_qspi_display(void)
+{
+    g_autofree char *nand = NULL;
+    QTestState *s = init_board("n66", "best1503", &nand);
+    QDict *d;
+
+    qtest_writel(s, LCDC + 0x284, 0x02005100);
+    qtest_writel(s, LCDC + 0x288, 0x0f83bbaa);
+    qtest_writel(s, LCDC + 0x280, 1);
+    qtest_writel(s, LCDC + 0x224, 1);
+    qtest_clock_step(s, 8000000);
+    d = object_dict(s, "/machine/lcdc", "display-status");
+    g_assert_false(qdict_haskey(d, "brightness"));
+    g_assert_cmpint(qdict_get_int(d, "done"), ==, 1);
+    g_assert_cmpint(qdict_get_int(d, "composed"), ==, 0);
+    g_assert_false(qdict_haskey(d, "last_compose_us"));
+    qobject_unref(d);
+
+    qtest_writel(s, LCDC + 0x280, 0xf3);
+    qtest_writel(s, LCDC + 0x284, 0x02001100);
+    qtest_writel(s, LCDC + 0x280, 1);
+    qtest_writel(s, LCDC + 0x284, 0x02002900);
+    qtest_writel(s, LCDC + 0x280, 1);
+    qtest_writel(s, LCDC + 0x118, 0x20003);
+    qtest_writel(s, LCDC + 0x224, 1);
+    qtest_writel(s, LCDC + 0x224, 1);
+    qtest_clock_step(s, 10000000);
+    d = object_dict(s, "/machine/lcdc", "display-status");
+    g_assert_cmpint(qdict_get_int(d, "brightness_bits"), ==, 16);
+    g_assert_cmpint(qdict_get_int(d, "brightness"), ==, 0xf83);
+    g_assert_cmpint(qdict_get_int(d, "starts"), ==, 2);
+    g_assert_cmpint(qdict_get_int(d, "done"), ==, 2);
+    g_assert_cmpint(qdict_get_int(d, "busy_rejections"), ==, 1);
+    g_assert_cmpint(qdict_get_int(d, "composed"), ==, 1);
+    g_assert_cmpint(qdict_get_int(d, "pixels"), ==, 6);
+    g_assert_cmpint(qdict_get_int(d, "width"), ==, 3);
+    g_assert_cmpint(qdict_get_int(d, "height"), ==, 2);
+    g_assert_cmpint(qdict_get_int(d, "last_compose_us"), ==,
+                    qdict_get_int(d, "last_start_us"));
+    g_assert_cmpint(qdict_get_int(d, "last_done_us"), >,
+                    qdict_get_int(d, "last_start_us"));
+    qobject_unref(d);
+    qtest_quit(s);
+    unlink(nand);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best15xx/display/qspi", test_qspi_display);
         qtest_add_func("/best15xx/display/reset", test_panel_reset);
         qtest_add_func("/best15xx/gnss/uart", test_gnss_uart);
         qtest_add_func("/best15xx/light/w1150", test_w1150);

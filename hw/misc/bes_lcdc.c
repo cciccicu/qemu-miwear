@@ -61,6 +61,9 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
+#include "qapi/visitor.h"
+#include "qapi/qapi-builtin-visit.h"
+#include "qobject/qdict.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
@@ -96,6 +99,13 @@
 
 #define TE_PULSE_NS         (100 * 1000)
 
+/* Cumulative until machine reset. Guest panel resets are themselves data. */
+typedef struct BesDisplayStats {
+    uint64_t starts, done, busy, composed, pixels, te_pulses, panel_resets;
+    int64_t last_start_us, last_done_us, last_compose_us, last_change_us;
+    uint16_t x, y, w, h;
+} BesDisplayStats;
+
 struct BesLcdcState {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
@@ -118,6 +128,10 @@ struct BesLcdcState {
     bool sleeping;
     bool display_on;
     bool idle_mode;
+    uint16_t brightness;        /* DCS code, not a linear light intensity */
+    uint8_t brightness_bits;    /* zero until a valid WRDISBV */
+    int control_display;        /* -1 until WRCTRLD */
+    BesDisplayStats stats;
     bool te_on;
     uint16_t win_x0, win_x1, win_y0, win_y1;
     uint32_t *gram;             /* panel frame memory, panel_w x panel_h */
@@ -176,6 +190,54 @@ static bool bes_lcdc_get_visible(Object *obj, Error **errp)
     return bes_lcdc_panel_visible(BES_LCDC(obj));
 }
 
+static void bes_lcdc_display_status(Object *obj, Visitor *v, const char *name,
+                                    void *opaque, Error **errp)
+{
+    BesLcdcState *s = BES_LCDC(obj);
+    const BesDisplayStats *t = &s->stats;
+    QDict *d = qdict_new();
+    QObject *result = QOBJECT(d);
+
+    qdict_put_int(d, "virtual_us", qemu_clock_get_us(QEMU_CLOCK_VIRTUAL));
+    qdict_put_bool(d, "visible", bes_lcdc_panel_visible(s));
+    qdict_put_bool(d, "reset_low", s->reset_low);
+    qdict_put_bool(d, "sleeping", s->sleeping);
+    qdict_put_bool(d, "display_on", s->display_on);
+    qdict_put_bool(d, "idle", s->idle_mode);
+    qdict_put_bool(d, "te_enabled", s->te_on);
+    qdict_put_bool(d, "frame_busy", s->frame_busy);
+    if (s->brightness_bits) {
+        qdict_put_int(d, "brightness", s->brightness);
+        qdict_put_int(d, "brightness_bits", s->brightness_bits);
+    }
+    if (s->control_display >= 0) {
+        qdict_put_int(d, "control_display", s->control_display);
+    }
+    qdict_put_int(d, "panel_resets", t->panel_resets);
+    qdict_put_int(d, "te_pulses", t->te_pulses);
+    qdict_put_int(d, "starts", t->starts);
+    qdict_put_int(d, "done", t->done);
+    qdict_put_int(d, "busy_rejections", t->busy);
+    qdict_put_int(d, "composed", t->composed);
+    qdict_put_int(d, "pixels", t->pixels);
+    qdict_put_int(d, "last_change_us", t->last_change_us);
+    if (t->starts) {
+        qdict_put_int(d, "last_start_us", t->last_start_us);
+    }
+    if (t->done) {
+        qdict_put_int(d, "last_done_us", t->last_done_us);
+    }
+    if (t->composed) {
+        qdict_put_int(d, "last_compose_us", t->last_compose_us);
+        qdict_put_int(d, "x", t->x);
+        qdict_put_int(d, "y", t->y);
+        qdict_put_int(d, "width", t->w);
+        qdict_put_int(d, "height", t->h);
+    }
+    visit_type_any(v, name, &result, errp);
+    qobject_unref(result);
+}
+
 /* copy a GRAM rectangle to the console, or black while the panel is dark */
 static void bes_lcdc_show(BesLcdcState *s, unsigned x0, unsigned y0,
                           unsigned w, unsigned h)
@@ -219,6 +281,7 @@ static void bes_lcdc_te_tick(void *opaque)
                   - TE_PULSE_NS);
     } else if (bes_lcdc_te_running(s)) {
         s->te_high = true;
+        s->stats.te_pulses++;
         qemu_irq_raise(s->te);
         timer_mod(s->te_timer, now + TE_PULSE_NS);
     }
@@ -237,9 +300,11 @@ static void bes_lcdc_te_update(BesLcdcState *s)
 }
 
 /* a MIPI DCS write reaching the panel; p = first four parameter bytes */
-static void bes_lcdc_dcs(BesLcdcState *s, uint8_t dcs, uint32_t p)
+static void bes_lcdc_dcs(BesLcdcState *s, uint8_t dcs, uint32_t p,
+                          unsigned n)
 {
     bool was_visible = bes_lcdc_panel_visible(s);
+    uint8_t power = bes_lcdc_panel_status(s, 0x0a);
 
     if (s->reset_low) {
         return;
@@ -262,6 +327,17 @@ static void bes_lcdc_dcs(BesLcdcState *s, uint8_t dcs, uint32_t p)
     case 0x39: /* ENTER_IDLE_MODE */
         s->idle_mode = dcs == 0x39;
         break;
+    case 0x51: /* WRDISBV */
+        if (n == 1 || n == 2) {
+            s->brightness_bits = n * 8;
+            s->brightness = p >> (32 - s->brightness_bits);
+        }
+        break;
+    case 0x53: /* WRCTRLD */
+        if (n == 1) {
+            s->control_display = p >> 24;
+        }
+        break;
     case DCS_TEOFF:
         s->te_on = false;
         break;
@@ -278,6 +354,9 @@ static void bes_lcdc_dcs(BesLcdcState *s, uint8_t dcs, uint32_t p)
         break;
     }
     bes_lcdc_te_update(s);
+    if (bes_lcdc_panel_status(s, 0x0a) != power) {
+        s->stats.last_change_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
+    }
     if (bes_lcdc_panel_visible(s) != was_visible) {
         bes_lcdc_show(s, 0, 0, s->panel_w, s->panel_h);
     }
@@ -291,7 +370,14 @@ static void bes_lcdc_panel_cmd(BesLcdcState *s, uint32_t cmdword)
 
     trace_bes_lcdc_panel_cmd(instr, dcs, p);
     if (instr == 0x02) {                /* writes */
-        bes_lcdc_dcs(s, dcs, p);
+        /* SPU_CTRL bit 1 starts the payload phase. Bits 11:4 give
+         * its bit count minus one (0x73 = 1 byte, 0x1f3 = 4 bytes).
+         * The command-only phase still has stale data in SPU_DATA0. */
+        uint32_t ctrl = lcdc_reg(s, LCDC_SPU_CTRL);
+        unsigned bits = ((ctrl >> 4) & 0xff) + 1;
+        unsigned n = (ctrl & 2) && !(bits % 8) ? bits / 8 : 0;
+
+        bes_lcdc_dcs(s, dcs, p, n);
     } else if (instr == 0x03) {         /* panel register reads */
         uint8_t resp = 0;
         switch (dcs) {
@@ -321,7 +407,7 @@ void bes_lcdc_panel_dcs(DeviceState *dev, uint8_t dcs, const uint8_t *param,
         memcpy(b, param, MIN(n, 4));
     }
     trace_bes_lcdc_panel_cmd(0x39, dcs, ldl_be_p(b));
-    bes_lcdc_dcs(BES_LCDC(dev), dcs, ldl_be_p(b));
+    bes_lcdc_dcs(BES_LCDC(dev), dcs, ldl_be_p(b), n);
 }
 
 /* ---- frame composition ---- */
@@ -428,6 +514,13 @@ static void bes_lcdc_compose(BesLcdcState *s)
     }
     g_free(src);
     g_free(line);
+    s->stats.composed++;
+    s->stats.pixels += (uint64_t)ow * oh;
+    s->stats.x = s->win_x0;
+    s->stats.y = s->win_y0;
+    s->stats.w = ow;
+    s->stats.h = oh;
+    s->stats.last_compose_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
     s->last_frame_ms = g_get_real_time() / 1000;
     bes_lcdc_show(s, s->win_x0, s->win_y0, ow, oh);
     trace_bes_lcdc_frame(ow, oh, s->win_x0, s->win_y0);
@@ -439,6 +532,8 @@ static void bes_lcdc_frame_done(void *opaque)
     uint32_t done = lcdc_reg(s, LCDC_IRQ_ENA) & LCDC_ISR_FRAME_DONE;
 
     s->frame_busy = false;
+    s->stats.done++;
+    s->stats.last_done_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
     s->regs[LCDC_FRAME_START / 4] &= ~1u;
     s->regs[LCDC_IRQ_ISR / 4] |= (done ? done : (1u << 21)) |
                                  (s->primary_output ? LCDC_ISR_XFER0_DONE :
@@ -449,10 +544,13 @@ static void bes_lcdc_frame_done(void *opaque)
 static void bes_lcdc_frame_start(BesLcdcState *s)
 {
     if (s->frame_busy) {
+        s->stats.busy++;
         qemu_log_mask(LOG_GUEST_ERROR, "bes.lcdc: frame start while busy\n");
         return;
     }
     s->frame_busy = true;
+    s->stats.starts++;
+    s->stats.last_start_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
     if (s->display_on && !s->sleeping) {
         bes_lcdc_compose(s);
     }
@@ -517,6 +615,8 @@ static void bes_lcdc_panel_defaults(BesLcdcState *s)
 {
     s->sleeping = true;
     s->idle_mode = false;
+    s->brightness_bits = 0;
+    s->control_display = -1;
     s->display_on = false;
     s->te_on = false;
     s->win_x0 = 0;
@@ -535,6 +635,8 @@ static void bes_lcdc_reset_pin(void *opaque, int pin, int level)
     BesLcdcState *s = BES_LCDC(opaque);
 
     if (!level && !s->reset_low) {
+        s->stats.panel_resets++;
+        s->stats.last_change_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
         bes_lcdc_panel_defaults(s);
     }
     s->reset_low = !level;
@@ -548,6 +650,7 @@ static void bes_lcdc_reset(DeviceState *dev)
     s->reset_low = false;
     s->frame_busy = false;
     s->last_frame_ms = 0;
+    memset(&s->stats, 0, sizeof(s->stats));
     timer_del(s->frame_timer);
     bes_lcdc_panel_defaults(s);
 }
@@ -571,6 +674,8 @@ static void bes_lcdc_init(Object *obj)
                           0x1000);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
+    object_property_add(obj, "display-status", "any", bes_lcdc_display_status,
+                        NULL, NULL, NULL);
     object_property_add_bool(obj, "panel-visible", bes_lcdc_get_visible, NULL);
     object_property_add_uint64_ptr(obj, "last-frame-ms", &s->last_frame_ms,
                                    OBJ_PROP_FLAG_READ);
