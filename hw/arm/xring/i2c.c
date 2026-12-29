@@ -16,6 +16,7 @@
 #include "hw/input/hynitron_ts.h"
 #include "hw/misc/nci_nfcc.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/arm/wear_flash.h"
 #include "t1.h"
 
 #define TYPE_XR_I2C "xring-i2c"
@@ -257,7 +258,7 @@ static void touch_init(XRingState *s, I2CBus *bus)
     I2CSlave *tp = i2c_slave_new(TYPE_HYNITRON_TS, 0x5a);
     DeviceState *dev = DEVICE(tp);
     size_t size;
-    g_autofree uint8_t *flash = xring_flash("xring-touch", &size);
+    g_autofree uint8_t *flash = wear_flash("xring-touch", &size);
     const uint8_t *info;
 
     /*
@@ -307,7 +308,7 @@ static void nfc_data_ready(void *opaque, int pin, int level)
 static uint32_t nfc_version(bool sn220)
 {
     size_t size;
-    g_autofree uint8_t *flash = xring_flash("xring-nfc", &size);
+    g_autofree uint8_t *flash = wear_flash("xring-nfc", &size);
 
     if (sn220) {
         /*

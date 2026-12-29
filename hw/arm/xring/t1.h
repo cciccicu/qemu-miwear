@@ -250,7 +250,6 @@ void xring_mag_init(XRingState *s, I2CBus *bus);
 void xring_mag_status(XRingState *s, QDict *d);
 void xring_imu_reset(XRingState *s);
 uint8_t xring_imu_transfer(XRingSSI *bus, uint8_t value, uint32_t frame);
-void *xring_flash(const char *name, size_t *length);
 void xring_gnss_init(XRingState *s);
 void xring_gnss_reset(XRingState *s);
 void xring_gnss_cleanup(XRingState *s);

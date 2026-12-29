@@ -1,4 +1,5 @@
 arm_common_ss = ss.source_set()
+arm_common_ss.add(when: 'CONFIG_AG3335', if_true: files('wear_flash.c'))
 arm_common_ss.add(when: 'CONFIG_XRING_T1', if_true: files(
   'xring/t1.c', 'xring/peripherals.c', 'xring/timer.c', 'xring/crown.c',
   'xring/i2c.c', 'xring/panel.c', 'xring/pmic.c', 'xring/gpio.c',

@@ -5,6 +5,7 @@
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
 #include "hw/misc/ag3335.h"
+#include "hw/arm/wear_flash.h"
 #include "t1.h"
 
 #define AG_RESET       14
@@ -46,7 +47,7 @@ void xring_gnss_init(XRingState *s)
         .utc = ag_utc, .ready = ag_ready, .combine_gst = true,
     };
     size_t size;
-    g_autofree char *rom = xring_flash("xring-gnss", &size);
+    g_autofree char *rom = wear_flash("xring-gnss", &size);
     Ag3335 *g = ag3335_new(OBJECT(s), &bus, s);
 
     if (!ag3335_identify(g, rom, size)) {
