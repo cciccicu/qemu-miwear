@@ -424,6 +424,7 @@ static void best1600_init(MachineState *ms, BesImage *img, const BesBoard *board
     for (i = 0; i < ARRAY_SIZE(sens_i2c); i++) {
         sens_i2c[i] = i2c_port(DEVICE(sys.sens), 0x58004000 + i * 0x1000,
                                sens_irq[i]);
+        bes_board_sensor_i2c(BES_MACHINE(ms), i, sens_i2c[i]);
     }
     bes_m55_keys(board, gpio, ispi, 82, 142);
     bes_board_panel_devices(BES_MACHINE(ms), i2c, gpio, lcdc, 80, ispi, 82);

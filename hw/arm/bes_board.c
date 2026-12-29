@@ -809,6 +809,7 @@ static const BesBoard bes_boards[] = {
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -826,6 +827,8 @@ static const BesBoard bes_boards[] = {
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
+        .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -844,6 +847,7 @@ static const BesBoard bes_boards[] = {
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -861,6 +865,8 @@ static const BesBoard bes_boards[] = {
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
+        .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -878,6 +884,8 @@ static const BesBoard bes_boards[] = {
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
+        .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -895,6 +903,8 @@ static const BesBoard bes_boards[] = {
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106e,
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
+        .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         /* N62S AP+0x7088ae: three key records. */
@@ -918,6 +928,8 @@ static const BesBoard bes_boards[] = {
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
+        .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -939,6 +951,8 @@ static const BesBoard bes_boards[] = {
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
+        .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -960,6 +974,8 @@ static const BesBoard bes_boards[] = {
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
+        .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -981,6 +997,8 @@ static const BesBoard bes_boards[] = {
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
+        .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         /* O63 3.100.032 hyn_worker_process swaps electrode axes. */
