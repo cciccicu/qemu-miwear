@@ -802,6 +802,7 @@ config ARMSSE
 
 config XRING_T1
     bool
+    select AG3335
     select MSPC120
     select AW86225
     default y

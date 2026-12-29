@@ -1,3 +1,4 @@
+system_ss.add(when: 'CONFIG_AG3335', if_true: files('ag3335.c'))
 system_ss.add(when: 'CONFIG_AW86225', if_true: files('aw86225.c'))
 system_ss.add(when: 'CONFIG_BES_IMAGE', if_true: files('bes_image.c'))
 system_ss.add(when: 'CONFIG_BES_AONCMU', if_true: files('bes_aoncmu.c'))

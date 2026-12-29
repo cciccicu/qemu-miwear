@@ -1,3 +1,6 @@
+config AG3335
+    bool
+
 config AW86225
     bool
     depends on I2C

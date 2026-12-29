@@ -147,7 +147,7 @@ typedef struct XRingSensor {
     XRingTimer tick;
     XRingSSI ssi[3];
     XRingIMU imu;
-    struct XRingGNSS *gnss;
+    struct Ag3335 *gnss;
     struct XRingMag *mag;
     Object *baro;
     QEMUTimer sample;
