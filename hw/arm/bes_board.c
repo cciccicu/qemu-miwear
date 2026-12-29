@@ -615,6 +615,7 @@ static const BesBoard bes_boards[] = {
         .desc = "REDMI Watch 6",
         .chip = "best1502p",
         .product = "miwear.watch.p65",
+        .cp_flash_offset = 0xd00000, /* audio: sector 0x6800, 512 B */
         /* lcdc log "rel_screen_w = 432, rel_screen_h = 514"; the rm690c0's
          * full-screen CASET is 24..455 */
         .panel_width = 432,
@@ -691,6 +692,7 @@ static const BesBoard bes_boards[] = {
         .desc = "REDMI Watch 6 Global",
         .chip = "best1502p",
         .product = "miwear.watch.p65gl",
+        .cp_flash_offset = 0xd00000, /* audio: sector 0x6800, 512 B */
         /* 3.200.085 selects M2523W1 for codes 2/3 (GPIO 43 high). */
         .id_gpio = 43,
         .panel_width = 432, .panel_height = 514, .panel_x_offset = 24,

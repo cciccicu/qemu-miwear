@@ -91,6 +91,9 @@ typedef struct BesBoard {
     const char *chip;           /* the firmware's CHIP= */
     const char *product;        /* full product identifier in the firmware */
 
+    /* Offset of a required CP image in the AP NOR, 0 if not applicable. */
+    uint32_t cp_flash_offset;
+
     /* display panel; 0 x 0 = no display modelled */
     uint32_t panel_width;
     uint32_t panel_height;

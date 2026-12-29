@@ -439,8 +439,10 @@ static DeviceState *best15xx_cp_init(MachineState *machine, DeviceState *ap,
     SET_IDREG(&peer.cpu->isar, ID_AFR0, 1);
     peer.vtor = vtor;
     qemu_register_reset(best1503_cpu_reset, peer.cpu);
-    qdev_connect_gpio_out_named(cmu, "cp-run", 0,
-        qemu_allocate_irq(best15xx_cp_run, &peer, 0));
+    if (vtor) {
+        qdev_connect_gpio_out_named(cmu, "cp-run", 0,
+            qemu_allocate_irq(best15xx_cp_run, &peer, 0));
+    }
 
     for (int i = 0; i < 16; i++) {
         DeviceState *target = i < 8 ? ap : cp;
@@ -485,6 +487,8 @@ static void best1503_init(MachineState *machine, BesImage *img,
     Clock *sysclk, *refclk;
     DeviceState *armv7m, *aoncmu, *cmu, *cp, *gpio;
     DeviceState *fc1 = NULL, *pmu = NULL, *charger = NULL;
+    const uint32_t *cp_vtor;
+    uint32_t cp_offset = board->cp_flash_offset;
 
     /* firmware layout: parsed by the machine (single source of truth) */
     g_img = img;
@@ -970,10 +974,20 @@ static void best1503_init(MachineState *machine, BesImage *img,
     cmu = qdev_new(TYPE_BES_CMU);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(cmu), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(cmu), 0, BEST1503_CMU_BASE);
-    cp = best15xx_cp_init(machine, armv7m, cmu,
-                          is_1502x ? &BES_CMU(cmu)->regs[0x108 / 4] :
-                                     &BES_AONCMU(aoncmu)->regs[0x110 / 4],
-                          sysclk, refclk);
+    cp_vtor = is_1502x ? &BES_CMU(cmu)->regs[0x108 / 4] :
+                         &BES_AONCMU(aoncmu)->regs[0x110 / 4];
+
+    /* With an erased slot the AP still releases H_CP, leaving no
+     * executable image at the reset trampoline's destination. Keep the
+     * CP offline and the rest of the machine usable in that case. */
+    if (cp_offset && (g_img->flash_size < cp_offset + 4 ||
+                      ldl_le_p(bes_flash_data(BES_FLASH(fc)) + cp_offset) ==
+                      UINT32_MAX)) {
+        warn_report("%s: audio NOR partition empty, CP unavailable",
+                    board->name);
+        cp_vtor = NULL;
+    }
+    cp = best15xx_cp_init(machine, armv7m, cmu, cp_vtor, sysclk, refclk);
 
     /* 通用 DMA ×2（PL080 兼容 + BES 2D 扩展，见 bes_dma.c） */
     {
