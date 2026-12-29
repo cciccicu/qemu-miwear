@@ -94,12 +94,22 @@
 #define CMD_REG_01C  0x01C      /* FIFO clear */
 #define CMD_REG_404  0x404      /* engine status */
 
+#define CMD_404_V3_ACTIVE (4u << 15)  /* v3 power state [19:15] */
 #define CMD_404_STATE_DONE  (8 << 7)   /* bits[10:7] = 8 */
 
 static uint32_t bes_psram_cmd_status(BesPsramState *s)
 {
     uint32_t v = CMD_404_STATE_DONE;   /* BUSY=0, WB fill=0 */
 
+    /*
+     * BEST1502P waits for the active state before issuing a sleep
+     * command. The synchronous controller never gates the RAM mapping
+     * and commands complete without an intervening low-power interval.
+     * Later MC revisions use a different field layout.
+     */
+    if (s->version == 3) {
+        v |= CMD_404_V3_ACTIVE;
+    }
     if (s->mgr_rx_cnt - s->mgr_rx_pos == 0) {
         v |= (1 << 1);   /* RXFIFO_R_EMPTY */
     }
