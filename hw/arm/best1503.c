@@ -34,6 +34,7 @@
 #include "hw/misc/bes_image.h"
 #include "hw/misc/bes_aoncmu.h"
 #include "hw/core/irq.h"
+#include "hw/core/split-irq.h"
 #include "hw/misc/bes_flash.h"
 #include "hw/misc/bes_psram.h"
 #include "hw/misc/bes_cmu.h"
@@ -407,9 +408,9 @@ static void best15xx_cp_run(void *opaque, int line, int level)
     }
 }
 
-static void best15xx_cp_init(MachineState *machine, DeviceState *ap,
-                             DeviceState *cmu, const uint32_t *vtor,
-                             Clock *sysclk, Clock *refclk)
+static DeviceState *best15xx_cp_init(MachineState *machine, DeviceState *ap,
+                                     DeviceState *cmu, const uint32_t *vtor,
+                                     Clock *sysclk, Clock *refclk)
 {
     static Best15xxCp peer;
     static MemoryRegion bus;
@@ -455,6 +456,20 @@ static void best15xx_cp_init(MachineState *machine, DeviceState *ap,
     sysbus_realize_and_unref(SYS_BUS_DEVICE(timer), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(timer), 0, 0x40004000);
     sysbus_connect_irq(SYS_BUS_DEVICE(timer), 0, qdev_get_gpio_in(cp, 62));
+    return cp;
+}
+
+/* Either M33 can own AUDMA descriptors. Its interrupt is visible in
+ * both NVICs. The AP also uses AUDMA for the BT dump FIFO on 1502X. */
+static qemu_irq best15xx_audma_irq(DeviceState *ap, DeviceState *cp)
+{
+    DeviceState *split = qdev_new(TYPE_SPLIT_IRQ);
+
+    qdev_prop_set_uint32(split, "num-lines", 2);
+    qdev_realize_and_unref(split, NULL, &error_fatal);
+    qdev_connect_gpio_out(split, 0, qdev_get_gpio_in(ap, BEST1503_DMA0_IRQ));
+    qdev_connect_gpio_out(split, 1, qdev_get_gpio_in(cp, BEST1503_DMA0_IRQ));
+    return qdev_get_gpio_in(split, 0);
 }
 
 static void best1503_init(MachineState *machine, BesImage *img,
@@ -468,7 +483,8 @@ static void best1503_init(MachineState *machine, BesImage *img,
     static MemoryRegion flash, flash_cached, flash_nc, flash_xnc, sram, ramx;
     static MemoryRegion psram, psram_nc, psramx;
     Clock *sysclk, *refclk;
-    DeviceState *armv7m, *aoncmu, *gpio, *fc1 = NULL, *pmu = NULL, *charger = NULL;
+    DeviceState *armv7m, *aoncmu, *cmu, *cp, *gpio;
+    DeviceState *fc1 = NULL, *pmu = NULL, *charger = NULL;
 
     /* firmware layout: parsed by the machine (single source of truth) */
     g_img = img;
@@ -951,14 +967,22 @@ static void best1503_init(MachineState *machine, BesImage *img,
                            qdev_get_gpio_in(armv7m, BEST1503_GPU_IRQ));
     }
 
+    cmu = qdev_new(TYPE_BES_CMU);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(cmu), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(cmu), 0, BEST1503_CMU_BASE);
+    cp = best15xx_cp_init(machine, armv7m, cmu,
+                          is_1502x ? &BES_CMU(cmu)->regs[0x108 / 4] :
+                                     &BES_AONCMU(aoncmu)->regs[0x110 / 4],
+                          sysclk, refclk);
+
     /* 通用 DMA ×2（PL080 兼容 + BES 2D 扩展，见 bes_dma.c） */
     {
-        static const struct {
+        const struct {
             uint32_t base;
-            int irq;
+            qemu_irq irq;
         } dmas[] = {
-            { BEST1503_DMA0_BASE, BEST1503_DMA0_IRQ },
-            { BEST1503_DMA1_BASE, BEST1503_DMA1_IRQ },
+            { BEST1503_DMA0_BASE, best15xx_audma_irq(armv7m, cp) },
+            { BEST1503_DMA1_BASE, qdev_get_gpio_in(armv7m, BEST1503_DMA1_IRQ) },
         };
         DeviceState *dma[2];
         int i;
@@ -969,8 +993,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
                                      OBJECT(sysmem), &error_fatal);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(dma[i]), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(dma[i]), 0, dmas[i].base);
-            sysbus_connect_irq(SYS_BUS_DEVICE(dma[i]), 0,
-                               qdev_get_gpio_in(armv7m, dmas[i].irq));
+            sysbus_connect_irq(SYS_BUS_DEVICE(dma[i]), 0, dmas[i].irq);
         }
         if (fc1) {
             sysbus_connect_irq(SYS_BUS_DEVICE(fc1), 0,
@@ -1012,18 +1035,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
         sysbus_mmio_map(SYS_BUS_DEVICE(psramc), 1, BEST1503_PSRAM_MC_BASE);
     }
 
-    /* MCU_CMU @0x40000000（覆盖 unimp 窗口） */
-    {
-        DeviceState *cmu = qdev_new(TYPE_BES_CMU);
-
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(cmu), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(cmu), 0, BEST1503_CMU_BASE);
-        best15xx_cp_init(machine, armv7m, cmu,
-                         is_1502x ? &BES_CMU(cmu)->regs[0x108 / 4] :
-                                    &BES_AONCMU(aoncmu)->regs[0x110 / 4],
-                         sysclk, refclk);
-        bes_m33_btss(machine, armv7m, cmu, sysmem, is_1502);
-    }
+    bes_m33_btss(machine, armv7m, cmu, sysmem, is_1502);
 }
 
 static const BesSoc best1503_soc = {

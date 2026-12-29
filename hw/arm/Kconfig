@@ -25,6 +25,7 @@ config BEST1503
     select BES_I2C
     select BES_LCDC
     select BES_DMA
+    select SPLIT_IRQ
     select BES_BTSS
     select BES_GPIO
     select BES_PSC
