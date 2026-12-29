@@ -996,6 +996,8 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
+        /* HX322W: AP checks register 0 both before and after driver init. */
+        .light = { "hx322x", 1, 0x2b, -1, .part_no = 0x73 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
@@ -1408,9 +1410,13 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
     }
 
     if (board->light.type) {
-        I2CSlave *light = i2c_slave_create_simple(i2c_bus[board->light.bus],
-                                                  board->light.type,
-                                                  board->light.addr);
+        I2CSlave *light = i2c_slave_new(board->light.type, board->light.addr);
+
+        if (board->light.part_no) {
+            qdev_prop_set_uint8(DEVICE(light), "chip-id", board->light.part_no);
+        }
+        i2c_slave_realize_and_unref(light, i2c_bus[board->light.bus],
+                                    &error_fatal);
         if (object_dynamic_cast(OBJECT(light), "hx322x")) {
             bms->light_input = OBJECT(light);
         }

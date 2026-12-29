@@ -15,6 +15,7 @@
 #include "qemu/timer.h"
 #include "qemu/fifo8.h"
 #include "hw/i2c/i2c.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/sensor/bes-input.h"
 #include "migration/vmstate.h"
 
@@ -34,6 +35,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(HX322xState, HX322X)
 
 struct HX322xState {
     I2CSlave parent_obj;
+    uint8_t chip_id;
     uint8_t regs[256];
     uint8_t reg;
     bool addressed;
@@ -115,7 +117,7 @@ static void hx322x_reset(DeviceState *dev)
     HX322xState *s = HX322X(dev);
 
     memset(s->regs, 0, sizeof(s->regs));
-    s->regs[CHIP_ID] = 0x75;
+    s->regs[CHIP_ID] = s->chip_id;
     s->reg = 0;
     s->addressed = false;
     hx322x_update(s);
@@ -219,11 +221,16 @@ static void hx322x_finalize(Object *obj)
     fifo8_destroy(&HX322X(obj)->fifo);
 }
 
+static const Property hx322x_properties[] = {
+    DEFINE_PROP_UINT8("chip-id", HX322xState, chip_id, 0x75),
+};
+
 static void hx322x_class_init(ObjectClass *klass, const void *data)
 {
     I2CSlaveClass *sc = I2C_SLAVE_CLASS(klass);
     DeviceClass *dc = DEVICE_CLASS(klass);
 
+    device_class_set_props(dc, hx322x_properties);
     sc->event = hx322x_event;
     sc->send = hx322x_send;
     sc->recv = hx322x_recv;
