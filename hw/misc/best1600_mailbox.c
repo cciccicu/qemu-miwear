@@ -35,7 +35,8 @@ static unsigned port_mask(Best1600Port *p)
 
 static uint32_t port_pending(Best1600Port *p)
 {
-    return p->peer->data | (p->done << p->channels);
+    /* BTH has more DATA channels than SENS. Keep them out of SENS DONE. */
+    return (p->peer->data & port_mask(p)) | (p->done << p->channels);
 }
 
 static void port_update(Best1600Port *p)
