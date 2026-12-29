@@ -56,6 +56,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/input/raydium_ts.h"
 #include "ui/input.h"
+#include "hw/input/wear_wheel.h"
 #include "trace.h"
 
 #define RAYDIUM_QUEUE           64
@@ -70,6 +71,7 @@ typedef struct {
 struct RaydiumTsState {
     I2CSlave parent_obj;
     qemu_irq irq;
+    qemu_irq wheel[2];
     QemuInputHandlerState *input;
 
     /* properties */
@@ -386,6 +388,8 @@ static void raydium_ts_input_event(DeviceState *dev, QemuConsole *src,
 
         if (b->button == INPUT_BUTTON_LEFT) {
             s->btn = b->down;
+        } else {
+            wear_wheel_button(s->wheel, b);
         }
         break;
     }
@@ -467,6 +471,7 @@ static void raydium_ts_init(Object *obj)
     RaydiumTsState *s = RAYDIUM_TS(obj);
 
     qdev_init_gpio_out_named(DEVICE(obj), &s->irq, "irq", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), s->wheel, "wheel", 2);
     s->int_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, raydium_ts_int_timer, s);
 }
 

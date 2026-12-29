@@ -3,5 +3,6 @@
 #define HW_SENSOR_HX3507D_H
 
 #define TYPE_HX3507D "hx3507d"
+#define TYPE_HX3510M "hx3510m"
 
 #endif

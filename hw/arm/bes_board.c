@@ -1122,6 +1122,9 @@ static const BesBoard bes_boards[] = {
     },
     {
         .name = "q63",
+        /* BTH 0x0c0880c2: HX3510M on I2C3, ID 35:22, interrupt P5_5. */
+        .crown = { .type = TYPE_HX3510M, .bus = 3, .addr = 0x32,
+                   .irq = 45, .active_low = true, .reverse = true },
         /* BTH 0x2c289c88: UART2, power via remote GPIO, local reset. */
         .gnss = { BES_GNSS_UART, 2, 141, 94 },
         .desc = "Xiaomi Watch S5 (best1700)",
@@ -1453,6 +1456,42 @@ static I2CSlave *bes_add_sensor(I2CBus *bus, const BesBoardI2C *chip)
     return dev;
 }
 
+static void bes_connect_crown(BesMachineState *bms, DeviceState *gpio,
+                              DeviceState *touch)
+{
+    const BesBoard *board = bms->board;
+    qemu_irq irq = qdev_get_gpio_in(gpio, board->crown.irq);
+    DeviceState *ots = bms->crown;
+
+    if (board->crown.addr && !ots) {
+        /* No sensor bus without the optional hub image. */
+        return;
+    }
+    if (!board->crown.addr) {
+        ots = qdev_new(board->crown.type);
+        qdev_prop_set_uint8(ots, "revision", board->crown.revision);
+        qdev_realize_and_unref(ots, NULL, &error_fatal);
+        qdev_connect_gpio_out(gpio, board->crown.cs,
+                              qdev_get_gpio_in_named(ots, "cs", 0));
+        qdev_connect_gpio_out(gpio, board->crown.clk,
+                              qdev_get_gpio_in_named(ots, "clk", 0));
+        qdev_connect_gpio_out(gpio, board->crown.data,
+                              qdev_get_gpio_in_named(ots, "sdi", 0));
+        qdev_connect_gpio_out_named(ots, "sdo", 0,
+                                    qdev_get_gpio_in(gpio, board->crown.data));
+    }
+    if (board->crown.active_low) {
+        irq = qemu_irq_invert(irq);
+    }
+    qdev_connect_gpio_out_named(ots, "int", 0, irq);
+    for (int i = 0; i < 2; i++) {
+        int input = i ^ board->crown.reverse;
+
+        qdev_connect_gpio_out_named(touch, "wheel", i,
+                                    qdev_get_gpio_in_named(ots, "wheel", input));
+    }
+}
+
 void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                            DeviceState *gpio, DeviceState *lcdc, int gpio_count,
                            DeviceState *pmu, int pmu_base)
@@ -1510,28 +1549,7 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
         i2c_slave_realize_and_unref(tp, i2c_bus[board->touch.bus],
                                     &error_fatal);
         if (board->crown.type) {
-            DeviceState *ots = qdev_new(board->crown.type);
-            qemu_irq irq = qdev_get_gpio_in(gpio, board->crown.irq);
-
-            qdev_prop_set_uint8(ots, "revision", board->crown.revision);
-            qdev_realize_and_unref(ots, NULL, &error_fatal);
-            qdev_connect_gpio_out(gpio, board->crown.cs,
-                                  qdev_get_gpio_in_named(ots, "cs", 0));
-            qdev_connect_gpio_out(gpio, board->crown.clk,
-                                  qdev_get_gpio_in_named(ots, "clk", 0));
-            qdev_connect_gpio_out(gpio, board->crown.data,
-                                  qdev_get_gpio_in_named(ots, "sdi", 0));
-            qdev_connect_gpio_out_named(ots, "sdo", 0,
-                                        qdev_get_gpio_in(gpio, board->crown.data));
-            if (board->crown.active_low) {
-                irq = qemu_irq_invert(irq);
-            }
-            qdev_connect_gpio_out_named(ots, "int", 0, irq);
-            /* QEMU selects one pointer handler for all button events. */
-            for (int i = 0; i < 2; i++) {
-                qdev_connect_gpio_out_named(DEVICE(tp), "wheel", i,
-                                                qdev_get_gpio_in_named(ots, "wheel", i));
-            }
+            bes_connect_crown(bms, gpio, DEVICE(tp));
         }
         if (board->touch.irq_gpio >= 0) {
             qdev_connect_gpio_out_named(DEVICE(tp), "irq", 0,
@@ -1695,6 +1713,10 @@ void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus)
 {
     const BesBoard *board = bms->board;
 
+    if (board->crown.addr && board->crown.bus == index) {
+        bms->crown = DEVICE(i2c_slave_create_simple(bus, board->crown.type,
+                                                     board->crown.addr));
+    }
     for (size_t i = 0; i < ARRAY_SIZE(board->sensor_i2c); i++) {
         const BesBoardI2C *chip = &board->sensor_i2c[i];
         I2CSlave *dev;

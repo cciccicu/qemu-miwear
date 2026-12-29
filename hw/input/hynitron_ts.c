@@ -59,6 +59,7 @@
 #include "hw/input/hynitron_ts.h"
 #include "hw/misc/bes_lcdc.h"
 #include "ui/input.h"
+#include "hw/input/wear_wheel.h"
 #include "trace.h"
 
 #define HYN_CMD_BOOT            0xA001  /* AA enters the bootloader, 00 leaves */
@@ -539,10 +540,8 @@ static void hyn_input_event(DeviceState *dev, QemuConsole *src,
 
         if (b->button == INPUT_BUTTON_LEFT) {
             s->btn = b->down;
-        } else if (b->down && b->button == INPUT_BUTTON_WHEEL_UP) {
-            qemu_irq_pulse(s->wheel[0]);
-        } else if (b->down && b->button == INPUT_BUTTON_WHEEL_DOWN) {
-            qemu_irq_pulse(s->wheel[1]);
+        } else {
+            wear_wheel_button(s->wheel, b);
         }
         break;
     }

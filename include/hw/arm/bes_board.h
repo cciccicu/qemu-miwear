@@ -138,8 +138,9 @@ typedef struct BesBoard {
         const char *type;
         unsigned cs, clk, data, irq;
         uint8_t revision;
-        bool active_low;
-    } crown;                    /* bit-banged optical sensor */
+        bool active_low, reverse;
+        uint8_t bus, addr;       /* nonzero address selects sensor I2C */
+    } crown;
     BesBoardI2C sensor_i2c[3]; /* devices on the sensor hub's own buses */
     int nfc_ven_gpio;           /* NFC enable, SoC output */
     /*
@@ -229,6 +230,7 @@ struct BesMachineState {
     Object *haptic;
     BesGnss *gnss;
     Object *imu_input, *mag_input;
+    DeviceState *crown;
     BesAnalogInput baro_input, light_input;
 };
 

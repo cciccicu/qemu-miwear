@@ -424,6 +424,43 @@ static void test_q63_cw2215_default_state(void)
     qtest_quit(qts);
 }
 
+#define BTH_I2C3 0x5000a000
+
+static uint8_t q63_crown_read(QTestState *s, uint8_t reg)
+{
+    qtest_writel(s, BTH_I2C3 + I2C_DATA_CMD, reg);
+    qtest_writel(s, BTH_I2C3 + I2C_DATA_CMD, 0x400 | I2C_CMD_READ | I2C_CMD_STOP);
+    return qtest_readl(s, BTH_I2C3 + I2C_DATA_CMD);
+}
+
+static void test_q63_crown(void)
+{
+    QTestState *s = start_best1700("q63");
+    const uint32_t gpio1 = 0x40089000, irq = 1u << (45 - 32);
+
+    if (!s) {
+        return;
+    }
+    qtest_writel(s, BTH_I2C3 + I2C_ENABLE, 1);
+    qtest_writel(s, BTH_I2C3 + I2C_TAR, 0x32);
+    g_assert_cmphex(q63_crown_read(s, 0), ==, 0x35);
+    g_assert_cmphex(q63_crown_read(s, 1), ==, 0x22);
+    qtest_writel(s, BTH_I2C3 + I2C_DATA_CMD, 3);
+    qtest_writel(s, BTH_I2C3 + I2C_DATA_CMD, 0x1d | I2C_CMD_STOP);
+    g_assert_cmphex(qtest_readl(s, gpio1 + 0x50) & irq, ==, irq);
+    qtest_qmp_assert_success(s,
+        "{'execute':'input-send-event','arguments':{'events':["
+        "{'type':'btn','data':{'button':'wheel-down','down':true}},"
+        "{'type':'btn','data':{'button':'wheel-down','down':false}}]}}");
+    g_assert_cmphex(qtest_readl(s, gpio1 + 0x50) & irq, ==, 0);
+    g_assert_cmphex(q63_crown_read(s, 2), ==, 0x80);
+    g_assert_cmphex(qtest_readl(s, gpio1 + 0x50) & irq, ==, irq);
+    g_assert_cmphex(q63_crown_read(s, 7), ==, 0xf0);
+    g_assert_cmphex(q63_crown_read(s, 9), ==, 0xff);
+    g_assert_cmphex(q63_crown_read(s, 2), ==, 0);
+    qtest_quit(s);
+}
+
 static void test_q63_gnss_dma(void)
 {
     QTestState *s = start_best1700("q63");
@@ -477,6 +514,7 @@ int main(int argc, char **argv)
                    test_q64gl_gpadc_board_wiring);
     qtest_add_func("/best1700/lcdc/black-frame-clears",
                    test_best1700_lcdc_black_frame_clears);
+    qtest_add_func("/best1700/q63/crown", test_q63_crown);
     qtest_add_func("/best1700/q63/gnss-dma", test_q63_gnss_dma);
     qtest_add_func("/best1700/q63/geometry-and-zero-panel-id",
                    test_q63_geometry_and_zero_panel_id);
