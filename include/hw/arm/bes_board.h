@@ -263,6 +263,8 @@ void bes_gnss_cleanup(BesGnss *s);
 DeviceState *bes_sensor_dma(BesMachineState *bms, DeviceState *sens,
                             DeviceState *gpio, uint32_t dma_base,
                             uint32_t spi_base);
+void bes_board_sensor_spi(BesMachineState *bms, unsigned index,
+                          DeviceState *gpio, DeviceState *spi);
 void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus);
 /* Touch and NFC signals can terminate on either the SoC or the PMU. */
 void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,

@@ -92,13 +92,23 @@ static char *qom_find_child_path(QTestState *qts, const char *child_type)
 
 static QTestState *start_best1700(const char *profile)
 {
-    const char *name = !strcmp(profile, "q63") ?
-                       "Q63_TEST_KERNEL" : "Q64GL_TEST_KERNEL";
+    g_autofree char *id = g_ascii_strup(profile, -1);
+    g_autofree char *name = g_strconcat(id, "_TEST_KERNEL", NULL);
     const char *kernel = g_getenv(name);
 
     if (!kernel || !kernel[0]) {
         g_test_skip_printf("%s is not set", name);
         return NULL;
+    }
+    if (!strcmp(profile, "p62lte")) {
+        const char *nor = g_getenv("P62LTE_TEST_MODEM_NOR");
+
+        if (!nor || !nor[0]) {
+            g_test_skip("P62LTE_TEST_MODEM_NOR is not set");
+            return NULL;
+        }
+        return qtest_initf("-M miwear,profile=%s,modem-nor=%s -kernel %s",
+                           profile, nor, kernel);
     }
     return qtest_initf("-M miwear,profile=%s -kernel %s", profile, kernel);
 }
@@ -501,6 +511,61 @@ static void test_q63_gnss_dma(void)
     qtest_quit(s);
 }
 
+/* Return the last word received during a single BTH chip selection. */
+static uint16_t optical_xfer(QTestState *s, uint32_t gpio, uint32_t cs,
+                             uint32_t spi, const uint8_t *tx, size_t len)
+{
+    uint16_t rx = 0;
+
+    qtest_writel(s, gpio + 0xc, cs);
+    for (size_t i = 0; i < len; i++) {
+        qtest_writel(s, spi + 8, tx[i]);
+        rx = rx << 8 | (uint8_t)qtest_readl(s, spi + 8);
+    }
+    qtest_writel(s, gpio, cs);
+    return rx;
+}
+
+static void test_bth_optical(const void *data)
+{
+    const char *profile = data;
+    bool small = !strcmp(profile, "q63");
+    uint32_t gpio = small ? 0x40089000 : 0x40081000;
+    uint32_t cs = 1u << (small ? 25 : 21);
+    uint32_t spi = small ? 0x50010000 : 0x50011000;
+    uint32_t irq = 1u << (small ? 17 : 24);
+    const uint8_t addr[] = { 0xf0, 0, 0x36 };
+    const uint8_t read[] = { 0xf1, 0, 0 };
+    const uint8_t watermark[] = { 0xf0, 0, 0xa, 0, 2, 0, 1 };
+    const uint8_t start[] = { 0xf0, 0, 0, 0, 2, 0, 1 };
+    const uint8_t ack[] = { 0xf0, 5, 8, 0, 2, 0, 0x20 };
+    QTestState *s = start_best1700(profile);
+    QDict *reply;
+
+    if (!s) {
+        return;
+    }
+    qtest_writel(s, gpio, cs);
+    qtest_writel(s, gpio + 4, cs);
+    qtest_writel(s, spi, 0x70100);
+    qtest_writel(s, spi + 4, 2);
+    optical_xfer(s, gpio, cs, spi, addr, sizeof(addr));
+    g_assert_cmphex(optical_xfer(s, gpio, cs, spi, read, sizeof(read)),
+                    ==, 0xaa55);
+    optical_xfer(s, gpio, cs, spi, watermark, sizeof(watermark));
+    optical_xfer(s, gpio, cs, spi, start, sizeof(start));
+    g_assert_cmphex(qtest_readl(s, 0x4008a050) & irq, ==, 0);
+    reply = qtest_qmp(s, "{'execute':'qom-set','arguments':"
+                      "{'path':'/machine/optical',"
+                      "'property':'raw-samples','value':[1]}}");
+    g_assert_true(qdict_haskey(reply, "return"));
+    qobject_unref(reply);
+    g_assert_cmphex(qtest_readl(s, 0x4008a050) & irq, ==, irq);
+    optical_xfer(s, gpio, cs, spi, ack, sizeof(ack));
+    g_assert_cmphex(qtest_readl(s, 0x4008a050) & irq, ==, 0);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -514,6 +579,12 @@ int main(int argc, char **argv)
                    test_q64gl_gpadc_board_wiring);
     qtest_add_func("/best1700/lcdc/black-frame-clears",
                    test_best1700_lcdc_black_frame_clears);
+    qtest_add_data_func("/best1700/p62/optical", "p62",
+                        test_bth_optical);
+    qtest_add_data_func("/best1700/p62lte/optical", "p62lte",
+                        test_bth_optical);
+    qtest_add_data_func("/best1700/q63/optical", "q63",
+                        test_bth_optical);
     qtest_add_func("/best1700/q63/crown", test_q63_crown);
     qtest_add_func("/best1700/q63/gnss-dma", test_q63_gnss_dma);
     qtest_add_func("/best1700/q63/geometry-and-zero-panel-id",

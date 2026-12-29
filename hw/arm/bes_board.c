@@ -1190,6 +1190,7 @@ static const BesBoard bes_boards[] = {
         /* BTH SPI1, 0x50011000. CS P10_5, rising edge on P10_0.
          * 0x0c083efc checks WHO_AM_I for 0x60. */
         .imu = { TYPE_ICM42607P, 2, 85, 80 },
+        .optical = { "gh3020", 1, 57, 81 },
         .light = { "hx322x", 0, 0x2b, -1 },
         .nfc_ven_gpio = 91,
         /* 协议栈只接受与自带固件 NXP_01_10_6E.bin 相同的 ROM 01 / 固件
@@ -1251,6 +1252,7 @@ static const BesBoard bes_boards[] = {
         .nfc_fw_version = 0x106E,
         /* BMI270, 8-bit transactions on BTH 0x50010000, CS P1_1. */
         .imu = { TYPE_BMI270, 1, 9, 16 },
+        .optical = { "gh3020", 2, 21, 88 },
         /* BTH GPIO P0_1..3 switches SDIO to input after eight clocks. */
         .crown = { TYPE_HX3507D, 1, 2, 3, 89 },
         .sensor_i2c = {
@@ -1288,6 +1290,7 @@ static const BesBoard bes_boards[] = {
         .nfc = { TYPE_NCI_NFCC, 4, 0x28, 90 },
         .nfc_ven_gpio = 91, .nfc_rom_version = 1, .nfc_fw_version = 0x106e,
         .imu = { TYPE_BMI270, 1, 9, 16 },
+        .optical = { "gh3020", 2, 21, 88 },
         .crown = { TYPE_HX3507D, 1, 2, 3, 89 },
         .sensor_i2c = {
             { TYPE_AK09919C, 0, 0x0e, -1 },

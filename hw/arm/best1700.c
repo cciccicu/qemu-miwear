@@ -663,7 +663,7 @@ static const uint32_t bth_spi_bases[] = {
 /* BTHC0 与它的 NOR（见宏注释）；无 sensor 镜像则都不建 */
 static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
                               Clock *sysclk, const BesBoard *board,
-                              SSIBus **spi_bus)
+                              DeviceState **spi_bus)
 {
     static MemoryRegion window, view, bus_alias, code, data;
     g_autofree char *path = bes_machine_sensor_image(machine);
@@ -820,7 +820,7 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
         qdev_prop_set_bit(spi, "bes-ssp", true);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(spi), &error_fatal);
         best1700_map(SYS_BUS_DEVICE(spi), 0, bth_spi_bases[i]);
-        spi_bus[i] = PL022(spi)->ssi;
+        spi_bus[i] = spi;
     }
     info_report("best1700: sensor hub %s (%zu bytes) in the BTH flash",
                 path, (size_t)len);
@@ -881,7 +881,7 @@ static void best1700_init(MachineState *machine, BesImage *img,
     Clock *sysclk, *uartclk;
     DeviceState *armv7m;
     DeviceState *dma_uart[2];
-    SSIBus *bth_spi[ARRAY_SIZE(bth_spi_bases)] = { 0 };
+    DeviceState *bth_spi[ARRAY_SIZE(bth_spi_bases)] = { 0 };
     Chardev *modem = NULL;
     I2CSlave *gauge = NULL;
     DeviceState *charger = NULL;
@@ -1251,15 +1251,10 @@ static void best1700_init(MachineState *machine, BesImage *img,
         }
     }
 
-    if (g_bth && board->imu.type) {
-        SSIBus *bus = bth_spi[board->imu.bus];
-        DeviceState *imu = ssi_create_peripheral(bus, board->imu.type);
-
-        bms->imu_input = OBJECT(imu);
-        qdev_connect_gpio_out(gpio, board->imu.cs_gpio,
-                              qdev_get_gpio_in_named(imu, SSI_GPIO_CS, 0));
-        qdev_connect_gpio_out(imu, 0,
-                              qdev_get_gpio_in(gpio, board->imu.irq_gpio));
+    if (g_bth) {
+        for (size_t i = 0; i < ARRAY_SIZE(bth_spi); i++) {
+            bes_board_sensor_spi(bms, i, gpio, bth_spi[i]);
+        }
     }
 
     /* 板上的触摸控制器：报点坐标系 = 面板尺寸，中断脚接 GPIO */

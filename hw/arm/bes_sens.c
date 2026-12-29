@@ -1,5 +1,5 @@
 /*
- * BES sensor-hub SPI and its DMA requests on BEST1502 and BEST1600.
+ * BES sensor-hub SPI devices and the BEST1502/BEST1600 DMA requests.
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
@@ -35,6 +35,19 @@ static Object *bes_sensor_spi(Object *parent, const char *name,
     return OBJECT(sensor);
 }
 
+void bes_board_sensor_spi(BesMachineState *bms, unsigned index,
+                          DeviceState *gpio, DeviceState *spi)
+{
+    const BesBoard *board = bms->board;
+
+    if (board->optical.type && board->optical.bus == index) {
+        bes_sensor_spi(OBJECT(bms), "optical", gpio, spi, &board->optical);
+    }
+    if (board->imu.type && board->imu.bus == index) {
+        bms->imu_input = bes_sensor_spi(NULL, NULL, gpio, spi, &board->imu);
+    }
+}
+
 /*
  * N62 SENS hal_dma_open at 0x67e87c and o65 SENS 0x26120c90:
  * IRQ 2, RX/TX requests 6/7 for SPI0 and 8/9 for SPILCD.
@@ -43,7 +56,6 @@ DeviceState *bes_sensor_dma(BesMachineState *bms, DeviceState *sens,
                             DeviceState *gpio, uint32_t dma_base,
                             uint32_t spi_base)
 {
-    const BesBoard *board = bms->board;
     DeviceState *dma = qdev_new(TYPE_BES_DMA);
 
     object_property_set_link(OBJECT(dma), "downstream",
@@ -65,12 +77,7 @@ DeviceState *bes_sensor_dma(BesMachineState *bms, DeviceState *sens,
         qdev_connect_gpio_out_named(dma, "tx-done", req + 1,
             qdev_get_gpio_in_named(spi, "tx-done", 0));
         bes_gnss_spi(bms, i, gpio, spi);
-        if (board->optical.type && board->optical.bus == i) {
-            bes_sensor_spi(OBJECT(bms), "optical", gpio, spi, &board->optical);
-        }
-        if (board->imu.type && board->imu.bus == i) {
-            bms->imu_input = bes_sensor_spi(NULL, NULL, gpio, spi, &board->imu);
-        }
+        bes_board_sensor_spi(bms, i, gpio, spi);
     }
     return dma;
 }
