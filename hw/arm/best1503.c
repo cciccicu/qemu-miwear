@@ -377,33 +377,41 @@ static void best1502x_btc_running(void *opaque, int line, int level)
 }
 
 /*
- * The 1502X loads its audio NuttX image into shared PSRAM and SRAM.
- * hal_cmu_cp_subsys_enable writes the initial vector address to CP_VTOR
- * before releasing H_CP. Each M33 has its own NVIC and SysTick.
+ * The second M33 runs the firmware's CP tasks, including the speech
+ * encoder on 1503 and the audio NuttX image on 1502X. The cores share
+ * SRAM and PSRAM, but have independent NVIC, SysTick and reset vectors.
+ * hal_cmu_cp_start_cpu stores SP and the Thumb entry at CP_VTOR before
+ * releasing H_CP. The register lives in AON_CMU on 1503/1502P and in
+ * MCU_CMU on 1502X.
  */
-typedef struct Best1502xCp {
+typedef struct Best15xxCp {
     ARMCPU *cpu;
-    BesCmuState *cmu;
-} Best1502xCp;
+    const uint32_t *vtor;
+} Best15xxCp;
 
-static void best1502x_cp_run(void *opaque, int line, int level)
+static void best15xx_cp_run(void *opaque, int line, int level)
 {
-    Best1502xCp *cp = opaque;
+    Best15xxCp *cp = opaque;
     uint64_t id = arm_cpu_mp_affinity(cp->cpu);
 
     if (level && cp->cpu->power_state == PSCI_OFF) {
-        cp->cpu->init_svtor = cp->cmu->regs[0x108 / 4] & ~0x7fu;
+        /* The early clock/reset sweep also releases H_CP. Address zero
+         * is the AP's synthetic boot ROM, never the CP boot vector. */
+        if (!(*cp->vtor & ~0x7fu)) {
+            return;
+        }
+        cp->cpu->init_svtor = *cp->vtor & ~0x7fu;
         arm_set_cpu_on_and_reset(id);
     } else if (!level && cp->cpu->power_state != PSCI_OFF) {
         arm_set_cpu_off(id);
     }
 }
 
-static void best1502x_cp_init(MachineState *machine, DeviceState *ap,
-                              DeviceState *cmu, Clock *sysclk,
-                              Clock *refclk)
+static void best15xx_cp_init(MachineState *machine, DeviceState *ap,
+                             DeviceState *cmu, const uint32_t *vtor,
+                             Clock *sysclk, Clock *refclk)
 {
-    static Best1502xCp peer;
+    static Best15xxCp peer;
     static MemoryRegion bus;
     DeviceState *cp = qdev_new(TYPE_ARMV7M);
     DeviceState *timer = qdev_new("sp804");
@@ -418,16 +426,20 @@ static void best1502x_cp_init(MachineState *machine, DeviceState *ap,
     qdev_prop_set_bit(cp, "start-powered-off", true);
     qdev_connect_clock_in(cp, "cpuclk", sysclk);
     qdev_connect_clock_in(cp, "refclk", refclk);
-    memory_region_init_alias(&bus, NULL, "best1502x.cp_bus",
+    memory_region_init_alias(&bus, NULL, "best15xx.cp_bus",
                              get_system_memory(), 0, 1ull << 32);
     object_property_set_link(OBJECT(cp), "memory", OBJECT(&bus),
                              &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(cp), &error_fatal);
     peer.cpu = ARMV7M(cp)->cpu;
-    peer.cmu = BES_CMU(cmu);
+    /* BES uses SCB->AFR[1:0] to distinguish AP (0) and CP (1).
+     * Without it the CP installs its mailbox handlers in the AP's OS
+     * instead of its own RAM vector table (e.g. n66nfc 3.1.35). */
+    SET_IDREG(&peer.cpu->isar, ID_AFR0, 1);
+    peer.vtor = vtor;
     qemu_register_reset(best1503_cpu_reset, peer.cpu);
     qdev_connect_gpio_out_named(cmu, "cp-run", 0,
-        qemu_allocate_irq(best1502x_cp_run, &peer, 0));
+        qemu_allocate_irq(best15xx_cp_run, &peer, 0));
 
     for (int i = 0; i < 16; i++) {
         DeviceState *target = i < 8 ? ap : cp;
@@ -456,7 +468,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
     static MemoryRegion flash, flash_cached, flash_nc, flash_xnc, sram, ramx;
     static MemoryRegion psram, psram_nc, psramx;
     Clock *sysclk, *refclk;
-    DeviceState *armv7m, *gpio, *fc1 = NULL, *pmu = NULL, *charger = NULL;
+    DeviceState *armv7m, *aoncmu, *gpio, *fc1 = NULL, *pmu = NULL, *charger = NULL;
 
     /* firmware layout: parsed by the machine (single source of truth) */
     g_img = img;
@@ -724,7 +736,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
 
     /* AON_CMU @0x40080000（后注册覆盖 unimp 窗口） */
     {
-        DeviceState *aoncmu = qdev_new(TYPE_BES_AONCMU);
+        aoncmu = qdev_new(TYPE_BES_AONCMU);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(aoncmu), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(aoncmu), 0, BEST1503_AON_CMU_BASE);
         if (is_1502x) {
@@ -1006,9 +1018,10 @@ static void best1503_init(MachineState *machine, BesImage *img,
 
         sysbus_realize_and_unref(SYS_BUS_DEVICE(cmu), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(cmu), 0, BEST1503_CMU_BASE);
-        if (is_1502x) {
-            best1502x_cp_init(machine, armv7m, cmu, sysclk, refclk);
-        }
+        best15xx_cp_init(machine, armv7m, cmu,
+                         is_1502x ? &BES_CMU(cmu)->regs[0x108 / 4] :
+                                    &BES_AONCMU(aoncmu)->regs[0x110 / 4],
+                         sysclk, refclk);
         bes_m33_btss(machine, armv7m, cmu, sysmem, is_1502);
     }
 }

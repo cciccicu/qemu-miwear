@@ -268,7 +268,7 @@ static void bes_cmu_write(void *opaque, hwaddr offset, uint64_t value,
         if (offset == CMU_OFF_ISIRQ_SET || offset == CMU_OFF_ISIRQ_CLR) {
             cmu_isirq_write(s, is_set, value);
         } else if ((offset == 0x34 || offset == 0x38) && (value & BIT(23))) {
-            /* HRESETN: 1502X CP is module 23. */
+            /* HRESETN: 15xx CP is module 23. */
             qemu_set_irq(s->cp_run, !is_set);
         } else if (p->state_idx == 7 || p->state_idx == 9) {
             /* CP2MCU (0x98) and MCU2CP (0xb8) inboxes. The peer
