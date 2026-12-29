@@ -375,6 +375,10 @@ static void bes_dma_write(void *opaque, hwaddr offset, uint64_t value,
             break;
         case 0x10:
             ch->conf = value & ~DMA_CCONF_A;
+            if (ch->conf & DMA_CCONF_E) {
+                trace_bes_dma_channel(s->iomem.addr, ch - s->chan,
+                                      ch->src, ch->dst, ch->ctrl, ch->conf);
+            }
             break;
         default:
             goto bad;

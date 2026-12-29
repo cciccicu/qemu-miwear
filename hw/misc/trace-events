@@ -544,3 +544,7 @@ bes_audio_ns(uint32_t address, uint32_t flags, const char *name, uint32_t count)
 # bes_gpio.c
 bes_gpio_output(int pin, int level) "pin=%d level=%d"
 bes_gpio_irq_config(int bank, uint32_t reg, uint32_t val, uint32_t enable, uint32_t mask, uint32_t edge, uint32_t polarity) "bank=%d reg=0x%x value=0x%x enable=0x%x mask=0x%x edge=0x%x polarity=0x%x"
+
+# bes_codec.c and bes_dma.c
+bes_codec_config(uint32_t off, uint32_t val) "off=0x%03x val=0x%08x"
+bes_dma_channel(uint64_t base, int chan, uint32_t src, uint32_t dst, uint32_t ctrl, uint32_t cfg) "base=0x%" PRIx64 " chan=%d src=0x%08x dst=0x%08x ctrl=0x%08x cfg=0x%08x"

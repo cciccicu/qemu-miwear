@@ -14,6 +14,7 @@
 #include "hw/core/qdev-properties.h"
 #include "qemu/timer.h"
 #include "hw/misc/bes_codec.h"
+#include "trace.h"
 
 #define CODEC_REG_CTRL      0x000
 #define CODEC_REG_RX_FIFO   0x01C
@@ -104,6 +105,9 @@ static void bes_codec_write(void *opaque, hwaddr offset, uint64_t value,
 {
     BesCodecState *s = BES_CODEC(opaque);
 
+    if (offset != CODEC_REG_RX_FIFO) {
+        trace_bes_codec_config(offset, value);
+    }
     if (offset + 4 <= BES_CODEC_MMIO_SIZE) {
         s->regs[offset >> 2] = (uint32_t)value;
     }
