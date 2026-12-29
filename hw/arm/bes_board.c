@@ -129,6 +129,7 @@ static const BesBoard bes_boards[] = {
         .chip = "best1503",
         .product = "miwear.watch.q66cn",
         .imu = { TYPE_BMI270, 0, 53, 71, 0x26 },
+        .haptic = { TYPE_AW86225, 2, 0x58, -1 },
         /* 依据为 q66 4.100.155 IDB（4.100.177 实测行为一致）。
          * 212x520：panel_simple 动态识别（DCS 0xDA 读 ID）落空后用
          * panel.ic.DEFAULT，panel_getvideoinfo 日志 xres 212 yres 520；
@@ -199,6 +200,7 @@ static const BesBoard bes_boards[] = {
         .chip = "best1503",
         .product = "miwear.watch.q66nfc",
         .imu = { TYPE_BMI270, 0, 53, 71, 0x26 },
+        .haptic = { TYPE_AW86225, 2, 0x58, -1 },
         .panel_width = 212, .panel_height = 520, .lcd_te_gpio = 65,
         .touch = { .type = TYPE_HYNITRON_TS, .bus = 3, .addr = 0x5a,
                    .irq_gpio = 27, .reset_gpio = 28, .part_no = 0x9217 },
@@ -244,6 +246,7 @@ static const BesBoard bes_boards[] = {
         .chip = "best1503",
         .product = "miwear.watch.n66cn",
         .imu = { TYPE_BMI270, 0, 53, 71, 0x24 },
+        .haptic = { TYPE_AW86225, 2, 0x58, -1 },
         /* 依据为 n66 3.1.32 IDB。192x490：LCD 识别（rm690b0 / rm690c0 /
          * sh8601z1 读 ID）落空后默认 rm690b0，日志 "rel_screen_w = 192,
          * rel_screen_h = 490"。TE 脚未实测，沿用 GPIO 65；运行中没有
@@ -316,6 +319,7 @@ static const BesBoard bes_boards[] = {
         .chip = "best1503",
         .product = "miwear.watch.n66nfc",
         .imu = { TYPE_BMI270, 0, 53, 71, 0x24 },
+        .haptic = { TYPE_AW86225, 2, 0x58, -1 },
         .panel_width = 192, .panel_height = 490, .panel_x_offset = 24,
         .vglite_shared_clut = true, .lcd_te_gpio = 65,
         .touch = { .type = TYPE_HYNITRON_TS, .bus = 3, .addr = 0x5a,
@@ -362,6 +366,7 @@ static const BesBoard bes_boards[] = {
         .chip = "best1503",
         .product = "miwear.watch.o66cn",
         .imu = { TYPE_BMI270, 0, 53, 71, 0x24 },
+        .haptic = { TYPE_AW86225, 2, 0x58, -1 },
         /* 依据为 o66 3.1.28 IDB：rm690b0 vtable 0x2c10b9e4 给出 212x520
          * （0xD4 x 0x208）；实测 SPU DCS 流 CASET 24..235（RASET 0..519），
          * 可见区从 GRAM 第 24 列开始。TE 脚未实测，沿用 q66 的 GPIO 65；
@@ -417,6 +422,7 @@ static const BesBoard bes_boards[] = {
         .chip = "best1503",
         .product = "miwear.watch.o66nfc",
         .imu = { TYPE_BMI270, 0, 53, 71, 0x24 },
+        .haptic = { TYPE_AW86225, 2, 0x58, -1 },
         .panel_width = 212, .panel_height = 520, .panel_x_offset = 24,
         .lcd_te_gpio = 65,
         .touch = { .type = TYPE_HYNITRON_TS, .bus = 3, .addr = 0x5a,
@@ -463,6 +469,7 @@ static const BesBoard bes_boards[] = {
         .chip = "best1503",
         .product = "miwear.watch.n67cn",
         .imu = { TYPE_BMI270, 0, 13, 10, 0x26 },
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .panel_width = 336,
         .panel_height = 480,
         .panel_x_offset = 12,
@@ -522,6 +529,7 @@ static const BesBoard bes_boards[] = {
         .chip = "best1503",
         .product = "miwear.watch.n67gl",
         .imu = { TYPE_BMI270, 0, 13, 10, 0x26 },
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         /* 2.1.59: tp/hyn_wxn_firmware.bin, panel header at 0x7f54. */
         .panel_width = 336, .panel_height = 480, .panel_x_offset = 12,
         .lcd_te_gpio = 47,

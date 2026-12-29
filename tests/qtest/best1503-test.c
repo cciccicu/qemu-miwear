@@ -303,6 +303,63 @@ static uint32_t i2c_read_be(QTestState *s, uint32_t base, uint8_t reg,
     return result;
 }
 
+static void test_band_haptics(void)
+{
+    static const struct {
+        const char *board;
+        uint32_t bus;
+    } bands[] = {
+        { "n66", 0x40060000 }, { "n66nfc", 0x40060000 },
+        { "o66", 0x40060000 }, { "o66nfc", 0x40060000 },
+        { "q66", 0x40060000 }, { "q66nfc", 0x40060000 },
+        { "n67", 0x40005000 }, { "n67gl", 0x40005000 },
+    };
+    /* One waveform from sample 5 to 28 inclusive, 24 kHz. */
+    static const uint8_t table[] = { 0, 0, 5, 0, 28 };
+
+    for (size_t i = 0; i < G_N_ELEMENTS(bands); i++) {
+        g_autofree char *nand = NULL;
+        uint32_t bus = bands[i].bus;
+        QTestState *s = init_board(bands[i].board, "best1503", &nand);
+        QDict *out;
+
+        qtest_writel(s, bus + 4, 0x58);
+        qtest_writel(s, bus + 0x6c, 1);
+        g_assert_cmphex(i2c_read_be(s, bus, 0x64, 1), ==, 0x80);
+        i2c_write_reg(s, bus, 0x0a, 1);
+        i2c_write_reg(s, bus, 0x09, 1); /* Empty waveform. */
+        for (size_t j = 0; j < G_N_ELEMENTS(table); j++) {
+            i2c_write_reg(s, bus, 0x42, table[j]);
+        }
+        i2c_write_reg(s, bus, 0x07, 89);
+        i2c_write_reg(s, bus, 0x09, 1);
+        qtest_clock_step(s, 999999);
+        g_assert_cmphex(i2c_read_be(s, bus, 0x3f, 1), ==, 7);
+        qtest_clock_step(s, 1);
+        g_assert_cmphex(i2c_read_be(s, bus, 0x3f, 1), ==, 0);
+        g_assert_cmphex(i2c_read_be(s, bus, 2, 1), ==, 1);
+        g_assert_cmphex(i2c_read_be(s, bus, 2, 1), ==, 0);
+
+        /* Loop until STOP. A second STOP must not double count. */
+        i2c_write_reg(s, bus, 0x12, 0xf0);
+        i2c_write_reg(s, bus, 0x09, 1);
+        qtest_clock_step(s, 7800000);
+        i2c_write_reg(s, bus, 0x09, 2);
+        i2c_write_reg(s, bus, 0x09, 2);
+        out = machine_dict(s, "haptic-status");
+        g_assert_cmpint(qdict_get_int(out, "haptic_gain"), ==, 89);
+        g_assert_cmpint(qdict_get_int(out, "haptic_duration_us"), ==, -1);
+        g_assert_cmpint(qdict_get_int(out, "haptic_elapsed_us"), ==, 7800);
+        g_assert_cmpint(qdict_get_int(out, "haptic_effects"), ==, 2);
+        g_assert_cmpint(qdict_get_int(out, "haptic_errors"), ==, 1);
+        g_assert_cmpint(qdict_get_int(out, "haptic_completed"), ==, 1);
+        g_assert_cmpint(qdict_get_int(out, "haptic_stopped"), ==, 1);
+        qobject_unref(out);
+        qtest_quit(s);
+        unlink(nand);
+    }
+}
+
 static void amplifier_write(QTestState *s, uint32_t bus, uint8_t reg,
                             uint16_t value)
 {
@@ -831,6 +888,7 @@ int main(int argc, char **argv)
         qtest_add_func("/best15xx/light/w1150", test_w1150);
         qtest_add_func("/best15xx/sens/1502x", test_hub_x);
         qtest_add_func("/best15xx/sens/1502p", test_hub_p);
+        qtest_add_func("/best15xx/haptic/aw86225", test_band_haptics);
         qtest_add_func("/best15xx/pcm/amplifier", test_amplifier);
         qtest_add_func("/best15xx/pcm/speaker", test_i2s_playback);
         qtest_add_func("/best15xx/pcm/dma", test_pcm_dma);
