@@ -48,6 +48,7 @@
 #include "qemu/log.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/bes_cmu.h"
+#include "trace.h"
 
 /* set/clr pair table: {set_off, clr_off, state_idx} */
 typedef struct {
@@ -250,6 +251,8 @@ static void bes_cmu_write(void *opaque, hwaddr offset, uint64_t value,
     bool is_set;
     const BesSetClrPair *p;
 
+    trace_bes_cmu_write("bes_cmu", offset, value);
+
     qemu_log_mask(LOG_UNIMP, "bes.cmu: write off=0x%03x = 0x%08x\n",
                   (unsigned)offset, (unsigned)value);
 
@@ -268,8 +271,13 @@ static void bes_cmu_write(void *opaque, hwaddr offset, uint64_t value,
         if (offset == CMU_OFF_ISIRQ_SET || offset == CMU_OFF_ISIRQ_CLR) {
             cmu_isirq_write(s, is_set, value);
         } else if ((offset == 0x34 || offset == 0x38) && (value & BIT(23))) {
-            /* HRESETN: 15xx CP is module 23. */
-            qemu_set_irq(s->cp_run, !is_set);
+            /* H_CP is module 23. On MCU wake the HAL restores the
+             * whole reset bank, including cores whose clocks remain
+             * gated. CP_VTOR may already have been reused as stack.
+             * Only release the CP when its HCLK is enabled. */
+            bool clocked = s->setclr_state[0] & BIT(23);
+
+            qemu_set_irq(s->cp_run, !is_set && clocked);
         } else if (p->state_idx == 7 || p->state_idx == 9) {
             /* CP2MCU (0x98) and MCU2CP (0xb8) inboxes. The peer
              * clears the indication and independently posts DONE. */

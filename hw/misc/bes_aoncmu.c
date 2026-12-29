@@ -45,6 +45,7 @@
 #include "qapi/error.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/bes_aoncmu.h"
+#include "trace.h"
 #include "system/runstate.h"
 #include "target/arm/arm-powerctl.h"
 
@@ -156,6 +157,8 @@ static void bes_aoncmu_write(void *opaque, hwaddr offset, uint64_t value,
     uint32_t idx = offset >> 2;
     bool is_set;
     const BesSetClrPair *p = aoncmu_find_pair(offset, &is_set);
+
+    trace_bes_cmu_write("bes_aoncmu", offset, value);
 
     qemu_log_mask(LOG_UNIMP, "bes.aoncmu: write off=0x%03x = 0x%08x\n",
                   (unsigned)offset, (unsigned)value);
