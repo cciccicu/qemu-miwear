@@ -1104,6 +1104,9 @@ static const BesBoard bes_boards[] = {
          * The 220..260 mV strap selects pack 0 (charge inhibited). */
         .gpadc_mv = { 900, 450, 900, 900, 370, 450, 450 },
         .charger = { TYPE_DA9168, 0, 0x68, -1 },
+        /* O63 AP 0x2c204b7c: CS 33, IRQ 17 and ID 35:02. */
+        .crown = { TYPE_HX3507D, 33, 32, 34, 17,
+                   .revision = 2, .active_low = true },
         /* O63 3.100.032 hyn_worker_process swaps electrode axes. */
         .keys = {
             { "home", Q_KEY_CODE_HOME, 117, true },
@@ -1508,7 +1511,9 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                                     &error_fatal);
         if (board->crown.type) {
             DeviceState *ots = qdev_new(board->crown.type);
+            qemu_irq irq = qdev_get_gpio_in(gpio, board->crown.irq);
 
+            qdev_prop_set_uint8(ots, "revision", board->crown.revision);
             qdev_realize_and_unref(ots, NULL, &error_fatal);
             qdev_connect_gpio_out(gpio, board->crown.cs,
                                   qdev_get_gpio_in_named(ots, "cs", 0));
@@ -1518,8 +1523,10 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                                   qdev_get_gpio_in_named(ots, "sdi", 0));
             qdev_connect_gpio_out_named(ots, "sdo", 0,
                                         qdev_get_gpio_in(gpio, board->crown.data));
-            qdev_connect_gpio_out_named(ots, "int", 0,
-                                        qdev_get_gpio_in(gpio, board->crown.irq));
+            if (board->crown.active_low) {
+                irq = qemu_irq_invert(irq);
+            }
+            qdev_connect_gpio_out_named(ots, "int", 0, irq);
             /* QEMU selects one pointer handler for all button events. */
             for (int i = 0; i < 2; i++) {
                 qdev_connect_gpio_out_named(DEVICE(tp), "wheel", i,

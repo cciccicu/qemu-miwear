@@ -547,6 +547,69 @@ static uint16_t charger_status(QTestState *s)
     return qtest_readl(s, AP_ISPI_DATA) >> 2;
 }
 
+#define AP_GPIO1  0x50011000
+#define OTS_CLK   (1u << 8)
+#define OTS_CS    (1u << 9)
+#define OTS_DATA  (1u << 10)
+#define OTS_IRQ   (1u << 17)
+
+/* HX3507D: clock a command, then turn SDIO around for reads. */
+static uint8_t crown_access(QTestState *s, uint8_t command, uint8_t data)
+{
+    unsigned value = (command << 8) | data;
+    uint8_t result = 0;
+
+    qtest_writel(s, AP_GPIO1 + 4, OTS_CLK | OTS_CS | OTS_DATA);
+    qtest_writel(s, AP_GPIO1, OTS_CS);
+    qtest_writel(s, AP_GPIO1 + 0xc, OTS_CS);
+    for (int i = 15; i >= 0; i--) {
+        if (i >= 8 || (command & 0x80)) {
+            qtest_writel(s, AP_GPIO1 + ((value >> i) & 1 ? 0 : 0xc),
+                         OTS_DATA);
+        } else if (i == 7) {
+            qtest_writel(s, AP_GPIO1 + 0x10, OTS_DATA);
+        }
+        qtest_writel(s, AP_GPIO1, OTS_CLK);
+        result = result << 1 | !!(qtest_readl(s, AP_GPIO1 + 0x50) & OTS_DATA);
+        qtest_writel(s, AP_GPIO1 + 0xc, OTS_CLK);
+    }
+    qtest_writel(s, AP_GPIO1, OTS_CS);
+    return result;
+}
+
+static void turn_wheel(QTestState *s, const char *direction)
+{
+    qtest_qmp_assert_success(s,
+        "{'execute':'input-send-event','arguments':{'events':["
+        "{'type':'btn','data':{'button':%s,'down':true}},"
+        "{'type':'btn','data':{'button':%s,'down':false}}]}}",
+        direction, direction);
+}
+
+static void test_crown(void)
+{
+    QTestState *s = init_profile("o63", "");
+
+    g_assert_cmphex(crown_access(s, 0, 0), ==, 0x35);
+    g_assert_cmphex(crown_access(s, 1, 0), ==, 2);
+    turn_wheel(s, "wheel-down");
+    g_assert_cmphex(crown_access(s, 2, 0), ==, 0);
+    crown_access(s, 0x83, 0x1d);
+    g_assert_cmphex(qtest_readl(s, AP_GPIO0 + 0x50) & OTS_IRQ, ==, OTS_IRQ);
+    turn_wheel(s, "wheel-down");
+    g_assert_cmphex(qtest_readl(s, AP_GPIO0 + 0x50) & OTS_IRQ, ==, 0);
+    g_assert_cmphex(crown_access(s, 2, 0), ==, 0x80);
+    g_assert_cmphex(qtest_readl(s, AP_GPIO0 + 0x50) & OTS_IRQ, ==, OTS_IRQ);
+    g_assert_cmphex(crown_access(s, 7, 0), ==, 0x10);
+    g_assert_cmphex(crown_access(s, 9, 0), ==, 0);
+    turn_wheel(s, "wheel-up");
+    g_assert_cmphex(crown_access(s, 2, 0), ==, 0x80);
+    g_assert_cmphex(crown_access(s, 7, 0), ==, 0xf0);
+    g_assert_cmphex(crown_access(s, 9, 0), ==, 0xff);
+    g_assert_cmphex(crown_access(s, 2, 0), ==, 0);
+    qtest_quit(s);
+}
+
 #define SENS_I2C 0x58004000
 
 static uint8_t da9168_read(QTestState *s, uint8_t reg)
@@ -654,6 +717,7 @@ int main(int argc, char **argv)
     if (qtest_has_machine("miwear")) {
         qtest_add_func("/best1600/power/da9168", test_da9168);
         qtest_add_func("/best1600/power/charger", test_charge_only);
+        qtest_add_func("/best1600/sensor/crown", test_crown);
         qtest_add_func("/best1600/sensor/optical", test_optical);
         qtest_add_func("/best1600/gnss/power", test_gnss_power);
         qtest_add_func("/best1600/audio/filesystem", test_audio_fs);

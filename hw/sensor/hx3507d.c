@@ -10,12 +10,14 @@
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/sensor/hx3507d.h"
 #include "migration/vmstate.h"
 #include "system/reset.h"
 #include "trace.h"
 
 #define DEVICE_ID   0x00
+#define REVISION    0x01
 #define MOTION      0x02
 #define SCAN        0x03
 #define DELTA_X_L   0x06
@@ -30,6 +32,7 @@ struct HX3507DState {
     DeviceState parent_obj;
     qemu_irq irq;
     qemu_irq sdo;
+    uint8_t revision;
     uint8_t regs[128];
     bool cs;
     bool clock;
@@ -71,6 +74,8 @@ static void hx3507d_wheel(void *opaque, int direction, int level)
 static uint8_t hx3507d_read(HX3507DState *s, uint8_t reg)
 {
     switch (reg) {
+    case REVISION:
+        return s->revision;
     case MOTION:
         s->latched = s->motion;
         s->motion = 0;
@@ -90,7 +95,7 @@ static uint8_t hx3507d_read(HX3507DState *s, uint8_t reg)
 
 static void hx3507d_write(HX3507DState *s, uint8_t reg, uint8_t value)
 {
-    if (reg != DEVICE_ID && reg != MOTION) {
+    if (reg > MOTION) {
         s->regs[reg] = value;
     }
     if ((reg == POWER && (value & 0x20)) || (reg == SCAN && !(value & 1))) {
@@ -184,10 +189,15 @@ static const VMStateDescription vmstate_hx3507d = {
     },
 };
 
+static const Property hx3507d_properties[] = {
+    DEFINE_PROP_UINT8("revision", HX3507DState, revision, 0),
+};
+
 static void hx3507d_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
+    device_class_set_props(dc, hx3507d_properties);
     dc->realize = hx3507d_realize;
     dc->unrealize = hx3507d_unrealize;
     dc->vmsd = &vmstate_hx3507d;

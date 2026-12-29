@@ -137,6 +137,8 @@ typedef struct BesBoard {
     struct {
         const char *type;
         unsigned cs, clk, data, irq;
+        uint8_t revision;
+        bool active_low;
     } crown;                    /* bit-banged optical sensor */
     BesBoardI2C sensor_i2c[3]; /* devices on the sensor hub's own buses */
     int nfc_ven_gpio;           /* NFC enable, SoC output */
