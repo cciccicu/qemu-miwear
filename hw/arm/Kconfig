@@ -796,3 +796,17 @@ config ARMSSE
     select UNIMP
     select SSE_COUNTER
     select SSE_TIMER
+
+config XRING_T1
+    bool
+    default y
+    depends on ARM && TCG
+    select ARM_V7M
+    select SDHCI
+    select I2C
+    select VSI_VGLITE
+    select BES_BTSS
+    select HYNITRON_TS
+    select GPIO_KEYS
+    select BES_LCDC
+    select NCI_NFCC

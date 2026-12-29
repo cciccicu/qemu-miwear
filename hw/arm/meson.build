@@ -1,4 +1,12 @@
 arm_common_ss = ss.source_set()
+arm_common_ss.add(when: 'CONFIG_XRING_T1', if_true: files(
+  'xring/t1.c', 'xring/peripherals.c', 'xring/timer.c', 'xring/crown.c',
+  'xring/i2c.c', 'xring/panel.c', 'xring/pmic.c', 'xring/gpio.c',
+  'xring/uart.c', 'xring/hci.c', 'xring/merak.c', 'xring/adsp.c',
+  'xring/sensor.c', 'xring/ssi.c', 'xring/imu.c', 'xring/haptic.c',
+  'xring/light.c', 'xring/charger.c', 'xring/magnet.c',
+  'xring/barometer.c', 'xring/pvt.c', 'xring/gnss.c',
+))
 arm_common_ss.add(when: 'CONFIG_BES_BOARD', if_true: files('bes_board.c', 'mirage_profile.c'))
 arm_common_ss.add(when: 'CONFIG_BEST1503', if_true: files('best1503.c'))
 arm_common_ss.add(when: 'CONFIG_BEST1700', if_true: files('bes_m55.c', 'best1600.c', 'best1700.c'))
