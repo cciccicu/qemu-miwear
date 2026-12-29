@@ -70,3 +70,7 @@ hynitron_ts_gesture(uint8_t code) "wake gesture %u"
 raydium_ts_event(uint8_t state, int x, int y) "state=%u x=%d y=%d"
 raydium_ts_read(uint32_t addr, uint8_t val) "addr=0x%08x val=0x%02x"
 raydium_ts_write(uint32_t addr, uint8_t val) "addr=0x%08x val=0x%02x"
+
+# tma525_ts.c
+tma525_command(uint16_t reg, uint8_t cmd, unsigned size) "reg=%x cmd=%02x bytes=%u"
+tma525_touch(uint8_t type, int x, int y) "event=%u x=%d y=%d"

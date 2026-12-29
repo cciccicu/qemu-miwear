@@ -11,6 +11,7 @@
 #include "hw/core/sysbus.h"
 #include "migration/vmstate.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/ssi/pl022.h"
 #include "hw/ssi/ssi.h"
 #include "qemu/log.h"
@@ -48,6 +49,17 @@ do { fprintf(stderr, "pl022: error: " fmt , ## __VA_ARGS__);} while (0)
 static const unsigned char pl022_id[8] =
   { 0x22, 0x10, 0x04, 0x00, 0x0d, 0xf0, 0x05, 0xb1 };
 
+static void pl022_tx_done(void *opaque, int line, int level)
+{
+    PL022State *s = opaque;
+
+    /* All words are shifted synchronously. A DMA burst therefore ends
+     * when the last word reaches DR, even if SSE stays enabled. */
+    if (level) {
+        qemu_irq_raise(s->cs0);
+    }
+}
+
 static void pl022_update(PL022State *s)
 {
     s->sr = 0;
@@ -61,20 +73,27 @@ static void pl022_update(PL022State *s)
         s->sr |= PL022_SR_RFF;
     if (s->tx_fifo_len)
         s->sr |= PL022_SR_BSY;
-    s->is = 0;
+    s->is &= PL022_INT_ROR;
     if (s->rx_fifo_len >= 4)
         s->is |= PL022_INT_RX;
     if (s->tx_fifo_len <= 4)
         s->is |= PL022_INT_TX;
 
     qemu_set_irq(s->irq, (s->is & s->im) != 0);
+    if (s->bes_ssp) {
+        bool enable = (s->cr1 & PL022_CR1_SSE) != 0;
+
+        qemu_set_irq(s->dma[0], enable && (s->dmacr & 1) && s->rx_fifo_len);
+        qemu_set_irq(s->dma[1], enable && (s->dmacr & 2) &&
+                     (!(s->dmacr & 1) || s->rx_fifo_len < 8));
+    }
 }
 
 static void pl022_xfer(PL022State *s)
 {
     int i;
     int o;
-    int val;
+    uint32_t val;
 
     if ((s->cr1 & PL022_CR1_SSE) == 0) {
         pl022_update(s);
@@ -97,18 +116,33 @@ static void pl022_xfer(PL022State *s)
        cause the RX FIFO to overflow.  In practice much transmit-only code
        falls into (a) because it flushes the RX FIFO to determine when
        the transfer has completed.  */
-    while (s->tx_fifo_len && s->rx_fifo_len < 8) {
+    /* BES hal_spi_send_id sends an entire write burst (including the
+     * BMI270 init image) without reading DR. A full RX FIFO drops the
+     * next response and latches ROR, it must not stall the TX clock. */
+    while (s->tx_fifo_len && (s->bes_ssp || s->rx_fifo_len < 8)) {
         DPRINTF("xfer\n");
         val = s->tx_fifo[i];
+        if (s->bes_ssp) {
+            qemu_set_irq(s->cs0, (s->cr1 & 0x80) != 0);
+            val |= (uint32_t)s->tx_high[i] << 16;
+        }
         if (s->cr1 & PL022_CR1_LBM) {
             /* Loopback mode.  */
         } else {
             val = ssi_transfer(s->ssi, val);
         }
-        s->rx_fifo[o] = val & s->bitmask;
         i = (i + 1) & 7;
-        o = (o + 1) & 7;
         s->tx_fifo_len--;
+        if (s->rx_fifo_len == 8) {
+            s->is |= PL022_INT_ROR;
+            continue;
+        }
+        val &= s->bitmask;
+        s->rx_fifo[o] = val;
+        if (s->bes_ssp) {
+            s->rx_high[o] = val >> 16;
+        }
+        o = (o + 1) & 7;
         s->rx_fifo_len++;
     }
     s->rx_fifo_head = o;
@@ -119,7 +153,7 @@ static uint64_t pl022_read(void *opaque, hwaddr offset,
                            unsigned size)
 {
     PL022State *s = (PL022State *)opaque;
-    int val;
+    uint32_t val;
 
     if (offset >= 0xfe0 && offset < 0x1000) {
         return pl022_id[(offset - 0xfe0) >> 2];
@@ -131,7 +165,12 @@ static uint64_t pl022_read(void *opaque, hwaddr offset,
       return s->cr1;
     case 0x08: /* DR */
         if (s->rx_fifo_len) {
-            val = s->rx_fifo[(s->rx_fifo_head - s->rx_fifo_len) & 7];
+            int i = (s->rx_fifo_head - s->rx_fifo_len) & 7;
+
+            val = s->rx_fifo[i];
+            if (s->bes_ssp) {
+                val |= (uint32_t)s->rx_high[i] << 16;
+            }
             DPRINTF("RX %02x\n", val);
             s->rx_fifo_len--;
             pl022_xfer(s);
@@ -150,8 +189,7 @@ static uint64_t pl022_read(void *opaque, hwaddr offset,
     case 0x1c: /* MIS */
         return s->im & s->is;
     case 0x24: /* DMACR */
-        /* Not implemented.  */
-        return 0;
+        return s->dmacr;
     default:
         qemu_log_mask(LOG_GUEST_ERROR,
                       "pl022_read: Bad offset %x\n", (int)offset);
@@ -168,10 +206,19 @@ static void pl022_write(void *opaque, hwaddr offset,
     case 0x00: /* CR0 */
         s->cr0 = value;
         /* Clock rate and format are ignored.  */
-        s->bitmask = (1 << ((value & 15) + 1)) - 1;
+        /* BES reg_spi.h places DSS in bits 20:16, for up to 32 bits. */
+        if (s->bes_ssp) {
+            s->bitmask = MAKE_64BIT_MASK(0, extract32(value, 16, 5) + 1);
+        } else {
+            s->bitmask = (1 << ((value & 15) + 1)) - 1;
+        }
         break;
     case 0x04: /* CR1 */
         s->cr1 = value;
+        if (s->bes_ssp) {
+            /* The sensor HAL selects the second slave with CR1 bit 7. */
+            qemu_set_irq(s->cs0, !(value & PL022_CR1_SSE) || (value & 0x80));
+        }
         if ((s->cr1 & (PL022_CR1_MS | PL022_CR1_SSE))
                    == (PL022_CR1_MS | PL022_CR1_SSE)) {
             BADF("SPI peripheral mode not implemented\n");
@@ -181,7 +228,11 @@ static void pl022_write(void *opaque, hwaddr offset,
     case 0x08: /* DR */
         if (s->tx_fifo_len < 8) {
             DPRINTF("TX %02x\n", (unsigned)value);
-            s->tx_fifo[s->tx_fifo_head] = value & s->bitmask;
+            value &= s->bitmask;
+            s->tx_fifo[s->tx_fifo_head] = value;
+            if (s->bes_ssp) {
+                s->tx_high[s->tx_fifo_head] = value >> 16;
+            }
             s->tx_fifo_head = (s->tx_fifo_head + 1) & 7;
             s->tx_fifo_len++;
             pl022_xfer(s);
@@ -202,9 +253,13 @@ static void pl022_write(void *opaque, hwaddr offset,
          */
         value &= PL022_INT_ROR | PL022_INT_RT;
         s->is &= ~value;
+        pl022_update(s);
         break;
     case 0x24: /* DMACR */
-        if (value) {
+        if (s->bes_ssp) {
+            s->dmacr = value & 3;
+            pl022_update(s);
+        } else if (value) {
             qemu_log_mask(LOG_UNIMP, "pl022: DMA not implemented\n");
         }
         break;
@@ -221,6 +276,12 @@ static void pl022_reset(DeviceState *dev)
     s->rx_fifo_len = 0;
     s->tx_fifo_len = 0;
     s->im = 0;
+    s->dmacr = 0;
+    if (s->bes_ssp) {
+        qemu_irq_raise(s->cs0);
+        qemu_irq_lower(s->dma[0]);
+        qemu_irq_lower(s->dma[1]);
+    }
     s->is = PL022_INT_TX;
     s->sr = PL022_SR_TFE | PL022_SR_TNF;
 }
@@ -243,6 +304,24 @@ static int pl022_post_load(void *opaque, int version_id)
     }
     return 0;
 }
+
+static bool pl022_bes_needed(void *opaque)
+{
+    return PL022(opaque)->bes_ssp;
+}
+
+static const VMStateDescription vmstate_pl022_bes = {
+    .name = "pl022_ssp/bes",
+    .version_id = 2,
+    .minimum_version_id = 2,
+    .needed = pl022_bes_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(dmacr, PL022State),
+        VMSTATE_UINT16_ARRAY(tx_high, PL022State, 8),
+        VMSTATE_UINT16_ARRAY(rx_high, PL022State, 8),
+        VMSTATE_END_OF_LIST()
+    },
+};
 
 static const VMStateDescription vmstate_pl022 = {
     .name = "pl022_ssp",
@@ -278,7 +357,15 @@ static const VMStateDescription vmstate_pl022 = {
         VMSTATE_UINT16(tx_fifo[7], PL022State),
         VMSTATE_UINT16(rx_fifo[7], PL022State),
         VMSTATE_END_OF_LIST()
-    }
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_pl022_bes,
+        NULL
+    },
+};
+
+static const Property pl022_properties[] = {
+    DEFINE_PROP_BOOL("bes-ssp", PL022State, bes_ssp, false),
 };
 
 static void pl022_realize(DeviceState *dev, Error **errp)
@@ -289,6 +376,11 @@ static void pl022_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->iomem, OBJECT(s), &pl022_ops, s, "pl022", 0x1000);
     sysbus_init_mmio(sbd, &s->iomem);
     sysbus_init_irq(sbd, &s->irq);
+    if (s->bes_ssp) {
+        qdev_init_gpio_out_named(dev, s->dma, "dma", 2);
+        qdev_init_gpio_out_named(dev, &s->cs0, "cs0", 1);
+        qdev_init_gpio_in_named(dev, pl022_tx_done, "tx-done", 1);
+    }
     s->ssi = ssi_create_bus(dev, "ssi");
 }
 
@@ -297,6 +389,7 @@ static void pl022_class_init(ObjectClass *klass, const void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     device_class_set_legacy_reset(dc, pl022_reset);
+    device_class_set_props(dc, pl022_properties);
     dc->vmsd = &vmstate_pl022;
     dc->realize = pl022_realize;
 }

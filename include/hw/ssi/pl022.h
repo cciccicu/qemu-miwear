@@ -46,6 +46,13 @@ struct PL022State {
     int rx_fifo_len;
     uint16_t tx_fifo[8];
     uint16_t rx_fifo[8];
+    /* Only BES uses the upper halves of the SSP data register. */
+    bool bes_ssp;
+    uint8_t dmacr;
+    qemu_irq dma[2];
+    qemu_irq cs0;
+    uint16_t tx_high[8];
+    uint16_t rx_high[8];
     qemu_irq irq;
     SSIBus *ssi;
 };
