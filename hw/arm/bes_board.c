@@ -25,6 +25,7 @@
 #include "hw/input/tma525_ts.h"
 #include "hw/sensor/ak09919c.h"
 #include "hw/sensor/bmi270.h"
+#include "hw/sensor/icm42607p.h"
 #include "hw/sensor/hx3507d.h"
 #include "hw/input/raydium_ts.h"
 #include "hw/misc/cw2215.h"
@@ -996,7 +997,6 @@ static const BesBoard bes_boards[] = {
         },
     },
     {
-        /* 板级外设逐个查实后补入 */
         .name = "q63",
         .desc = "Xiaomi Watch S5 (best1700)",
         .chip = "best1700",
@@ -1028,7 +1028,17 @@ static const BesBoard bes_boards[] = {
         .battery = { .pmu_ac_on = true },
         /* sensor bes_switch_setup (0x0c09af0c): bus 2, address 0x18.
          * Its bus number matches the BTH hal_i2c controller ID. */
-        .sensor_i2c = { { TYPE_SGM25062, 2, 0x18, -1 } },
+        .sensor_i2c = {
+            { TYPE_SGM25062, 2, 0x18, -1 },
+            /* 4.101.020 sensor: AKM ID 48 0e and SPL16 ID 10 on BTH
+             * I2C1. The latter uses DPS310 calibration and data registers. */
+            { TYPE_AK09919C, 1, 0x0e, -1 },
+            { "dps310", 1, 0x77, -1 },
+        },
+        /* BTH SPI1, 0x50011000. CS P10_5, rising edge on P10_0.
+         * 0x0c083efc checks WHO_AM_I for 0x60. */
+        .imu = { TYPE_ICM42607P, 2, 85, 80 },
+        .light = { "hx322x", 0, 0x2b, -1 },
         .nfc_ven_gpio = 91,
         /* 协议栈只接受与自带固件 NXP_01_10_6E.bin 相同的 ROM 01 / 固件
          * 10.6E（sub_10EE2380：ROM 版本须为 1、固件主版本须为 0x10，否则
