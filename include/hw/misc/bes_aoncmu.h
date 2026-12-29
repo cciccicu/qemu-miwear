@@ -16,6 +16,7 @@ struct BesAoncmuState {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
     qemu_irq btc_running;
+    qemu_irq sens_running;
     uint32_t regs[0x200 / 4];
     uint32_t setclr_state[7];
 };

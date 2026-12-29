@@ -7,7 +7,7 @@ arm_common_ss.add(when: 'CONFIG_XRING_T1', if_true: files(
   'xring/light.c', 'xring/charger.c', 'xring/magnet.c',
   'xring/barometer.c', 'xring/pvt.c', 'xring/gnss.c',
 ))
-arm_common_ss.add(when: 'CONFIG_BES_BOARD', if_true: files('bes_board.c', 'mirage_profile.c'))
+arm_common_ss.add(when: 'CONFIG_BES_BOARD', if_true: files('bes_board.c', 'bes_sens.c', 'mirage_profile.c'))
 arm_common_ss.add(when: 'CONFIG_BEST1503', if_true: files('best1503.c'))
 arm_common_ss.add(when: 'CONFIG_BEST1700', if_true: files('bes_m55.c', 'best1600.c', 'best1700.c'))
 arm_common_ss.add(when: 'CONFIG_ARM_VIRT', if_true: files('virt.c'))

@@ -38,6 +38,7 @@
 #include "hw/misc/bes_flash.h"
 #include "hw/misc/bes_psram.h"
 #include "hw/misc/bes_cmu.h"
+#include "hw/misc/bes_mailbox.h"
 #include "hw/misc/bes_pmu.h"
 #include "hw/misc/bes_i2c.h"
 #include "hw/misc/bes_lcdc.h"
@@ -298,7 +299,7 @@ static void best1503_bootvec_reset(void *opaque)
     vec[1] = g_img->entry | 1;  /* Thumb */
 }
 
-static void best1502_sens_flash_init(MachineState *machine,
+static bool best1502_sens_flash_init(MachineState *machine,
                                       MemoryRegion *sysmem)
 {
     static const hwaddr bases[] = {
@@ -361,6 +362,7 @@ static void best1502_sens_flash_init(MachineState *machine,
                                  BEST1502P_SENS_FLASH_SIZE);
         memory_region_add_subregion(sysmem, bases[i], &alias[i]);
     }
+    return image != NULL;
 }
 
 /*
@@ -416,7 +418,8 @@ static DeviceState *best15xx_m33(MachineState *ms, const char *name,
     qdev_prop_set_uint32(core, "num-irq", BEST1503_NUM_IRQ);
     qdev_prop_set_uint8(core, "num-prio-bits", BEST1503_NUM_PRIO_BITS);
     qdev_prop_set_string(core, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m33"));
-    qdev_prop_set_bit(core, "enable-bitband", true);
+    /* 1502 maps SENS NOR at 0x22000000, inside the bit-band alias. */
+    qdev_prop_set_bit(core, "enable-bitband", !g_str_equal(name, "sens"));
     /* Eight MPU regions on hardware. The firmware checks MPU_TYPE. */
     qdev_prop_set_uint32(core, "mpu-ns-regions", 8);
     qdev_prop_set_uint32(core, "mpu-s-regions", 8);
@@ -503,6 +506,66 @@ static DeviceState *best15xx_cp_init(MachineState *machine, DeviceState *ap,
     return cp;
 }
 
+/*
+ * The AP owns SENS startup. The guest reset vector points at the NOR
+ * entry trampoline. No secondary image is copied into guest RAM here.
+ */
+static void best1502_sens_init(MachineState *ms, DeviceState *ap,
+                               DeviceState *aon, DeviceState *gpio,
+                               DeviceState *psc, bool is_1502x,
+                               Clock *sysclk, Clock *refclk)
+{
+    static const uint32_t i2c_base[] = {
+        0x50005000, 0x50006000, 0x5000e000, 0x5000f000,
+    };
+    static const int i2c_irq[] = { 10, 21, 42, 43 };
+    const uint32_t *vtor =
+        &BES_AONCMU(aon)->regs[(is_1502x ? 0xac : 0x180) / 4];
+    DeviceState *sens = best15xx_peer(ms, "sens", aon, "sens-running",
+                                      vtor, sysclk, refclk);
+    DeviceState *cmu = qdev_new(TYPE_BES_CMU);
+    DeviceState *dma;
+
+    create_unimplemented_device("best1502.sensor", 0x50000000, 4 * MiB);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(cmu), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(cmu), 0, 0x50000000);
+    bes_psc_connect_sens(BES_PSC(psc), arm_cpu_mp_affinity(ARMV7M(sens)->cpu),
+                         vtor);
+    best1502_mailboxes(ap, sens, is_1502x);
+    sysbus_connect_irq(SYS_BUS_DEVICE(gpio), 1, qdev_get_gpio_in(sens, 31));
+    dma = bes_sensor_dma(BES_MACHINE(ms), sens, gpio, 0x50120000, 0x50007000);
+    /* p65 SENS uses AON_TIMER1 for early delays before enabling SysTick. */
+    best15xx_timer(sens, 0x4008b000, BEST1503_AON_TIMER_FRQ, 38, 51);
+    best15xx_timer(sens, 0x50002000, BEST1503_SLOW_TIMER_FRQ, 8, 9);
+    best15xx_timer(sens, 0x50003000, BEST1503_FAST_TIMER_FRQ, 19,
+                   is_1502x ? 20 : -1);
+    if (!is_1502x) {
+        best15xx_timer(sens, 0x50004000, BEST1503_SLOW_TIMER_FRQ, 20, -1);
+    }
+    for (int i = 0; i < 2; i++) {
+        DeviceState *uart = qdev_new("pl011");
+        int rx = i ? 14 : 12;
+
+        if (serial_hd(3 + i)) {
+            qdev_prop_set_chr(uart, "chardev", serial_hd(3 + i));
+        }
+        qdev_connect_clock_in(uart, "clk", sysclk);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(uart), 0, 0x5000a000 + 0x1000 * i);
+        sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
+                           qdev_get_gpio_in(sens, i ? 44 : 13));
+        qdev_connect_gpio_out_named(uart, "dma-rx", 0,
+            qdev_get_gpio_in_named(dma, "dma-req", rx));
+        qemu_irq_raise(qdev_get_gpio_in_named(dma, "dma-req", rx + 1));
+    }
+
+    for (int i = 0; i < ARRAY_SIZE(i2c_base); i++) {
+        I2CBus *bus = best15xx_i2c(sens, i2c_base[i], i2c_irq[i]);
+
+        bes_board_sensor_i2c(BES_MACHINE(ms), i, bus);
+    }
+}
+
 /* Either M33 can own AUDMA descriptors. Its interrupt is visible in
  * both NVICs. The AP also uses AUDMA for the BT dump FIFO on 1502X. */
 static qemu_irq best15xx_audma_irq(DeviceState *ap, DeviceState *cp)
@@ -522,12 +585,13 @@ static void best1503_init(MachineState *machine, BesImage *img,
     BesMachineState *bms = BES_MACHINE(machine);
     MemoryRegion *sysmem = get_system_memory();
     I2CBus *i2c_bus[7];
+    bool sens_image = false;
     bool is_1502x = g_str_equal(board->chip, "best1502x");
     bool is_1502 = is_1502x || g_str_equal(board->chip, "best1502p");
     static MemoryRegion flash, flash_cached, flash_nc, flash_xnc, sram, ramx;
     static MemoryRegion psram, psram_nc, psramx;
     Clock *sysclk, *refclk;
-    DeviceState *armv7m, *aoncmu, *cmu, *cp, *gpio;
+    DeviceState *armv7m, *aoncmu, *cmu, *cp, *gpio, *psc;
     DeviceState *fc1 = NULL, *pmu = NULL, *charger = NULL;
     const uint32_t *cp_vtor;
     uint32_t cp_offset = board->cp_flash_offset;
@@ -618,6 +682,15 @@ static void best1503_init(MachineState *machine, BesImage *img,
     /* ---- SRAM：SDK 确认物理总量 1.4MB（不依赖固件布局计算） ---- */
     uint32_t sram_size = is_1502 ? BEST1502P_SRAM_SIZE : BEST1503_SRAM_SIZE;
 
+    /*
+     * Both chips add SENS SRAM at 0x20200000 / 0x00400000, contiguous
+     * in both address spaces. Include the 96 KiB VAD buffer in the heap.
+     * o65 arm_addregion allocates 163320 bytes in the SENS/VAD pool.
+     */
+    if (is_1502) {
+        sram_size += is_1502x ? 0x28000 : 0x188000;
+    }
+
     memory_region_init_ram(&sram, NULL, "best1503.sram", sram_size,
                            &error_fatal);
     memory_region_add_subregion(sysmem, BEST1503_SRAM_BASE, &sram);
@@ -697,7 +770,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
     }
 
     if (is_1502) {
-        best1502_sens_flash_init(machine, sysmem);
+        sens_image = best1502_sens_flash_init(machine, sysmem);
     }
 
     /* ---- 伪 boot 向量表 @0x0（模拟 boot ROM 跳转，不碰固件） ---- */
@@ -783,11 +856,9 @@ static void best1503_init(MachineState *machine, BesImage *img,
     }
 
     /* PSC @0x40085000：优先级低于 bes_gpio 的 PSC GPIO 中断子块 */
-    {
-        DeviceState *psc = qdev_new(TYPE_BES_PSC);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(psc), &error_fatal);
-        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(psc), 0, BEST1503_PSC_BASE, -1);
-    }
+    psc = qdev_new(TYPE_BES_PSC);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(psc), &error_fatal);
+    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(psc), 0, BEST1503_PSC_BASE, -1);
 
     /* PMU（模拟电源管理芯片）ISPI 窗口 @0x40009000：
      * 固件 MMIO 指针表 0x200B08B8[0] 实证；SDK hal_analogif_best1503.c */
@@ -847,7 +918,8 @@ static void best1503_init(MachineState *machine, BesImage *img,
         DeviceState *nvic = armv7m;
         int i;
 
-        for (i = 0; i < ARRAY_SIZE(i2cs); i++) {
+        /* 1502X stops at I2C3. Its IRQs 53..56 serve the SENS mailbox. */
+        for (i = 0; i < (is_1502x ? 4 : ARRAY_SIZE(i2cs)); i++) {
             i2c_bus[i] = best15xx_i2c(nvic, i2cs[i].base, i2cs[i].irq);
         }
     }
@@ -860,7 +932,17 @@ static void best1503_init(MachineState *machine, BesImage *img,
         int n;
 
         gpio = qdev_new(TYPE_BES_GPIO);
+        if (sens_image) {
+            /* PSC+0xb0..0xc4: the second GPIO route belongs to SENS. */
+            qdev_prop_set_uint32(gpio, "psc-size", 0x48);
+            for (int i = 0; i < 3; i++) {
+                g_autofree char *en = g_strdup_printf("bth-en%d", i);
+                g_autofree char *st = g_strdup_printf("bth-st%d", i);
 
+                qdev_prop_set_uint32(gpio, en, 0x30 + i * 4);
+                qdev_prop_set_uint32(gpio, st, 0x3c + i * 4);
+            }
+        }
         sysbus_realize_and_unref(SYS_BUS_DEVICE(gpio), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(gpio), 0, BEST1503_GPIO0_BASE);
         sysbus_mmio_map(SYS_BUS_DEVICE(gpio), 1, BEST1503_GPIO1_BASE);
@@ -902,7 +984,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
 
         bes_board_panel_devices(bms, i2c_bus, gpio, lcdc, BES_GPIO_PINS,
                                 NULL, 0);
-        if (board->imu.type) {
+        if (board->imu.type && !is_1502) {
             DeviceState *spi = qdev_new(TYPE_PL022);
             DeviceState *imu = qdev_new(board->imu.type);
 
@@ -1000,6 +1082,11 @@ static void best1503_init(MachineState *machine, BesImage *img,
         cp_vtor = NULL;
     }
     cp = best15xx_cp_init(machine, armv7m, cmu, cp_vtor, sysclk, refclk);
+
+    if (sens_image) {
+        best1502_sens_init(machine, armv7m, aoncmu, gpio, psc, is_1502x,
+                           sysclk, refclk);
+    }
 
     /* 通用 DMA ×2（PL080 兼容 + BES 2D 扩展，见 bes_dma.c） */
     {

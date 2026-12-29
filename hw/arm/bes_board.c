@@ -563,6 +563,9 @@ static const BesBoard bes_boards[] = {
         .desc = "REDMI Watch 5",
         .chip = "best1502x",
         .product = "miwear.watch.o65",
+        .imu = { .type = TYPE_BMI270, .bus = 1, .irq_gpio = 27,
+                 .chip_id = 0x26 },
+        .sensor_i2c = { { TYPE_AK09919C, 3, 0x0e, -1 } },
         .panel_width = 432,
         .panel_height = 514,
         .panel_x_offset = 24,
@@ -618,6 +621,9 @@ static const BesBoard bes_boards[] = {
         .cp_flash_offset = 0xd00000, /* audio: sector 0x6800, 512 B */
         /* lcdc log "rel_screen_w = 432, rel_screen_h = 514"; the rm690c0's
          * full-screen CASET is 24..455 */
+        .imu = { .type = TYPE_BMI270, .bus = 1, .cs_gpio = 21,
+                 .irq_gpio = 71, .chip_id = 0x26 },
+        .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
         .panel_width = 432,
         .panel_height = 514,
         .panel_x_offset = 24,
@@ -695,6 +701,9 @@ static const BesBoard bes_boards[] = {
         .cp_flash_offset = 0xd00000, /* audio: sector 0x6800, 512 B */
         /* 3.200.085 selects M2523W1 for codes 2/3 (GPIO 43 high). */
         .id_gpio = 43,
+        .imu = { .type = TYPE_BMI270, .bus = 1, .cs_gpio = 21,
+                 .irq_gpio = 71, .chip_id = 0x26 },
+        .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
         .panel_width = 432, .panel_height = 514, .panel_x_offset = 24,
         .dsi_panel_id = 0x200145, .lcd_te_gpio = 65,
         .charger = { TYPE_SY6103X, 0, 0x07, -1 },

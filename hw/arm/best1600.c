@@ -27,8 +27,6 @@
 #include "hw/misc/bes_psram.h"
 #include "hw/misc/bes_dma.h"
 #include "hw/misc/bes_i2c.h"
-#include "hw/ssi/pl022.h"
-#include "hw/ssi/ssi.h"
 #include "hw/i2c/i2c.h"
 #include "hw/misc/bes_gpio.h"
 #include "hw/misc/bes_cmu.h"
@@ -238,43 +236,6 @@ static I2CBus *i2c_port(DeviceState *cpu, uint32_t base, int irq)
     return I2C_BUS(qdev_get_child_bus(i2c, "i2c"));
 }
 
-static void sens_motion(MachineState *ms, const BesBoard *board,
-                        MemoryRegion *bus, DeviceState *gpio)
-{
-    /* N62 SENS hal_dma_open at 0x67e87c enables NVIC 2. RX and TX
-     * requests are selected by bits 1..5 / 6..10 of channel config. */
-    DeviceState *sens_dma = qdev_new(TYPE_BES_DMA);
-
-    object_property_set_link(OBJECT(sens_dma), "downstream", OBJECT(bus),
-                             &error_fatal);
-    map_device(sens_dma, 0x58120000);
-    sysbus_connect_irq(SYS_BUS_DEVICE(sens_dma), 0,
-                       qdev_get_gpio_in(DEVICE(sys.sens), 2));
-    for (int i = 0; i < 2; i++) {
-        DeviceState *spi = qdev_new(TYPE_PL022);
-        int req = 6 + 2 * i;
-
-        qdev_prop_set_bit(spi, "bes-ssp", true);
-        map_device(spi, 0x58009000 + i * 0x1000);
-        for (int j = 0; j < 2; j++) {
-            qdev_connect_gpio_out_named(spi, "dma", j,
-                qdev_get_gpio_in_named(sens_dma, "dma-req", req + j));
-        }
-        qdev_connect_gpio_out_named(sens_dma, "tx-done", req + 1,
-            qdev_get_gpio_in_named(spi, "tx-done", 0));
-        if (board->imu.bus == i) {
-            DeviceState *imu = ssi_create_peripheral(PL022(spi)->ssi,
-                                                     board->imu.type);
-
-            qdev_connect_gpio_out_named(spi, "cs0", 0,
-                qdev_get_gpio_in_named(imu, SSI_GPIO_CS, 0));
-            qdev_connect_gpio_out(imu, 0,
-                                  qdev_get_gpio_in(gpio, board->imu.irq_gpio));
-            BES_MACHINE(ms)->imu_input = OBJECT(imu);
-        }
-    }
-}
-
 static void best1600_init(MachineState *ms, BesImage *img, const BesBoard *board)
 {
     MemoryRegion *bus = get_system_memory();
@@ -430,7 +391,8 @@ static void best1600_init(MachineState *ms, BesImage *img, const BesBoard *board
     bes_m55_keys(board, gpio, ispi, 82, 142);
     bes_board_panel_devices(BES_MACHINE(ms), i2c, gpio, lcdc, 80, ispi, 82);
     if (board->imu.type) {
-        sens_motion(ms, board, bus, gpio);
+        bes_sensor_dma(BES_MACHINE(ms), DEVICE(sys.sens), gpio,
+                        0x58120000, 0x58009000);
     }
     if (board->gauge.type) {
         I2CSlave *gauge = i2c_slave_create_simple(sens_i2c[board->gauge.bus],

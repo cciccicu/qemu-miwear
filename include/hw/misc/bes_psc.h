@@ -12,13 +12,23 @@
 #define TYPE_BES_PSC "bes.psc"
 OBJECT_DECLARE_SIMPLE_TYPE(BesPscState, BES_PSC)
 
+typedef struct BesPscDomain {
+    uint64_t cpuid;
+    QEMUTimer *wake_timer;
+    const uint32_t *vtor;
+    bool off;
+} BesPscDomain;
+
 struct BesPscState {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
-    QEMUTimer *wake_timer;      /* polls for a wake-up while the MCU is off */
+    BesPscDomain mcu;
+    BesPscDomain sens;
 
     uint32_t regs[0x100 / 4];
-    bool mcu_off;
 };
+
+void bes_psc_connect_sens(BesPscState *psc, uint64_t cpuid,
+                          const uint32_t *vtor);
 
 #endif

@@ -119,7 +119,7 @@ typedef struct BesBoard {
     struct {
         const char *type;
         unsigned bus;           /* SPI0, SPILCD, SPI1 */
-        unsigned cs_gpio;
+        unsigned cs_gpio;       /* 0 uses the controller CS0 line */
         unsigned irq_gpio;
         uint8_t chip_id;        /* AP SPI0 BMI2 series product ID */
     } imu;
@@ -232,8 +232,11 @@ char *bes_machine_tee_image(MachineState *ms);
  * -kernel firmware), NULL for none; g_free() it */
 char *bes_machine_sensor_image(MachineState *ms);
 
-/* Touch and NFC signals can terminate on either the SoC or the PMU. */
+DeviceState *bes_sensor_dma(BesMachineState *bms, DeviceState *sens,
+                            DeviceState *gpio, uint32_t dma_base,
+                            uint32_t spi_base);
 void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus);
+/* Touch and NFC signals can terminate on either the SoC or the PMU. */
 void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                            DeviceState *gpio, DeviceState *lcdc, int gpio_count,
                            DeviceState *pmu, int pmu_base);

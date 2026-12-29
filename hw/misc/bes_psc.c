@@ -26,7 +26,7 @@
  * core is gated, not the NVIC, so the pending interrupt survives and is
  * taken once the firmware has restored its context.
  *
- * +0x80..+0x97 (GPIO interrupt block) is modelled by bes.gpio, which is
+ * GPIO routing at +0x80 (and SENS at +0xb0) is owned by bes.gpio, which is
  * mapped over this window.
  *
  * This code is licensed under the GPL version 2 or later.
@@ -44,11 +44,14 @@
 
 #define PSC_KEY                 0xCAFE
 #define PSC_REG_MCU_PG          0x00
-#define PSC_MCU_PG_AUTO         (1 << 0)
+#define PSC_PG_AUTO             (1 << 0)
 #define PSC_REG_MCU_POWERDN     0x10
-#define PSC_MCU_POWERDN_START   (1 << 0)
+#define PSC_POWERDN_START       (1 << 0)
 
-#define PSC_MCU_CPUID           0
+/* BEST1502P: SENSCPU and the rest of SENS can be gated separately.
+ * SENS keeps its own AON timer and mailbox wake-up interrupt lines. */
+#define PSC_REG_SENSCPU_PG      0xe8
+#define PSC_REG_SENSCPU_POWERDN 0xf0
 /* PSC power-up latency is not modelled; poll for wake-ups this often */
 #define PSC_WAKE_POLL_NS        (100 * SCALE_US)
 
@@ -62,39 +65,51 @@ static void bes_psc_wake_mask_irq(CPUState *cs, run_on_cpu_data data)
     cpu->env.v7m.primask[M_REG_S] = 1;
 }
 
-static void bes_psc_wake_poll(void *opaque)
+static void bes_psc_schedule(BesPscDomain *domain)
 {
-    BesPscState *s = opaque;
-    CPUState *cs = arm_get_cpu_by_id(PSC_MCU_CPUID);
-
-    if (cpu_test_interrupt(cs, CPU_INTERRUPT_HARD) &&
-        arm_set_cpu_on_and_reset(PSC_MCU_CPUID) ==
-            QEMU_ARM_POWERCTL_RET_SUCCESS) {
-        async_run_on_cpu(cs, bes_psc_wake_mask_irq, RUN_ON_CPU_NULL);
-        trace_bes_psc_mcu_power(true);
-        s->mcu_off = false;
-        return;
-    }
-    /* still asleep, or the power-off has not taken effect yet */
-    timer_mod(s->wake_timer,
+    timer_mod(domain->wake_timer,
               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + PSC_WAKE_POLL_NS);
 }
 
-static void bes_psc_mcu_power_down(BesPscState *s)
+static void bes_psc_wake_poll(void *opaque)
 {
-    if (s->mcu_off) {
+    BesPscDomain *domain = opaque;
+    CPUState *cs = arm_get_cpu_by_id(domain->cpuid);
+
+    if (cpu_test_interrupt(cs, CPU_INTERRUPT_HARD) &&
+        arm_set_cpu_on_and_reset(domain->cpuid) ==
+            QEMU_ARM_POWERCTL_RET_SUCCESS) {
+        async_run_on_cpu(cs, bes_psc_wake_mask_irq, RUN_ON_CPU_NULL);
+        trace_bes_psc_cpu_power(domain->cpuid, true);
+        domain->off = false;
         return;
     }
-    if (!(s->regs[PSC_REG_MCU_PG >> 2] & PSC_MCU_PG_AUTO)) {
-        qemu_log_mask(LOG_UNIMP, "bes.psc: MCU power-down without "
-                      "MCU_PG_AUTO (no wake-up source modelled)\n");
+    /* Still asleep, or the power-off has not taken effect yet. */
+    bes_psc_schedule(domain);
+}
+
+static void bes_psc_power_down(BesPscDomain *domain, uint32_t pg)
+{
+    if (domain->off || !domain->wake_timer) {
         return;
     }
-    trace_bes_psc_mcu_power(false);
-    s->mcu_off = true;
-    arm_set_cpu_off(PSC_MCU_CPUID);
-    timer_mod(s->wake_timer,
-              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + PSC_WAKE_POLL_NS);
+    if (!(pg & PSC_PG_AUTO)) {
+        qemu_log_mask(LOG_UNIMP, "bes.psc: power-down without PG_AUTO"
+                      " (no wake-up source modelled)\n");
+        return;
+    }
+    if (domain->vtor) {
+        /* The hub replaces the NOR boot vector with an SRAM resume
+         * vector before entering sleep. Never reuse the boot stack. */
+        CPUState *cs = arm_get_cpu_by_id(domain->cpuid);
+
+        ARM_CPU(cs)->init_svtor = *domain->vtor & ~0x7fu;
+    }
+    if (arm_set_cpu_off(domain->cpuid) == QEMU_ARM_POWERCTL_RET_SUCCESS) {
+        trace_bes_psc_cpu_power(domain->cpuid, false);
+        domain->off = true;
+        bes_psc_schedule(domain);
+    }
 }
 
 static uint64_t bes_psc_read(void *opaque, hwaddr offset, unsigned size)
@@ -117,8 +132,12 @@ static void bes_psc_write(void *opaque, hwaddr offset, uint64_t value,
     }
     s->regs[offset >> 2] = value & 0xFFFF;
 
-    if (offset == PSC_REG_MCU_POWERDN && (value & PSC_MCU_POWERDN_START)) {
-        bes_psc_mcu_power_down(s);
+    if (value & PSC_POWERDN_START) {
+        if (offset == PSC_REG_MCU_POWERDN) {
+            bes_psc_power_down(&s->mcu, s->regs[PSC_REG_MCU_PG >> 2]);
+        } else if (offset == PSC_REG_SENSCPU_POWERDN) {
+            bes_psc_power_down(&s->sens, s->regs[PSC_REG_SENSCPU_PG >> 2]);
+        }
     }
 }
 
@@ -137,9 +156,13 @@ static void bes_psc_reset(DeviceState *dev)
     BesPscState *s = BES_PSC(dev);
 
     /* the CPU itself is brought back up by the system reset */
-    timer_del(s->wake_timer);
+    timer_del(s->mcu.wake_timer);
+    s->mcu.off = false;
+    if (s->sens.wake_timer) {
+        timer_del(s->sens.wake_timer);
+        s->sens.off = false;
+    }
     memset(s->regs, 0, sizeof(s->regs));
-    s->mcu_off = false;
 }
 
 static void bes_psc_realize(DeviceState *dev, Error **errp)
@@ -149,7 +172,24 @@ static void bes_psc_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->iomem, OBJECT(dev), &bes_psc_ops, s,
                           "bes.psc", sizeof(s->regs));
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
-    s->wake_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bes_psc_wake_poll, s);
+    s->mcu.wake_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bes_psc_wake_poll,
+                                     &s->mcu);
+}
+
+void bes_psc_connect_sens(BesPscState *s, uint64_t cpuid, const uint32_t *vtor)
+{
+    s->sens.cpuid = cpuid;
+    s->sens.vtor = vtor;
+    s->sens.wake_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bes_psc_wake_poll,
+                                      &s->sens);
+}
+
+static void bes_psc_unrealize(DeviceState *dev)
+{
+    BesPscState *s = BES_PSC(dev);
+
+    timer_free(s->mcu.wake_timer);
+    timer_free(s->sens.wake_timer);
 }
 
 static void bes_psc_class_init(ObjectClass *klass, const void *data)
@@ -157,6 +197,7 @@ static void bes_psc_class_init(ObjectClass *klass, const void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = bes_psc_realize;
+    dc->unrealize = bes_psc_unrealize;
     device_class_set_legacy_reset(dc, bes_psc_reset);
 }
 
