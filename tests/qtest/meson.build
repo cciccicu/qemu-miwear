@@ -257,6 +257,7 @@ qtests_arm = \
   (config_all_devices.has_key('CONFIG_STM32L4X5_SOC') and
    config_all_devices.has_key('CONFIG_DM163')? ['dm163-test'] : []) + \
    ['arm-cpu-features',
+    'best1503-test',
     'best1700-test',
     'boot-serial-test']
 
