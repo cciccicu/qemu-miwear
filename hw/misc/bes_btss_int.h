@@ -48,6 +48,7 @@ void btss_link_acl(BesBtssState *s, int side, const uint8_t *pkt,
 void btss_link_peer_send(BesBtssState *s, const uint8_t *pkt, unsigned len);
 void btss_link_band_drained(BesBtssState *s);
 void btss_link_host_reset(BesBtssState *s, int side);
+char *btss_pending_peer(Object *obj, Error **errp);
 void btss_link_realize(BesBtssState *s, Error **errp);
 void btss_link_reset(BesBtssState *s);
 

@@ -4,6 +4,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
+#include "qobject/qdict.h"
 #include "libqtest.h"
 
 /* Minimal V4 memory layout. No firmware or guest instructions are needed. */
@@ -139,11 +140,29 @@ static void test_media_client(void)
     qtest_quit(s);
 }
 
+static void test_bt_observation(void)
+{
+    QTestState *s = init_board();
+    QDict *reply = qtest_qmp(s, "{'execute':'qom-get','arguments':"
+                            "{'path':'/machine/btss',"
+                            "'property':'pending-just-works-peer'}}");
+
+    g_assert_cmpstr(qdict_get_str(reply, "return"), ==, "");
+    qobject_unref(reply);
+    reply = qtest_qmp(s, "{'execute':'qom-set','arguments':"
+                      "{'path':'/machine/btss',"
+                      "'property':'pending-just-works-peer','value':''}}");
+    g_assert_true(qdict_haskey(reply, "error"));
+    qobject_unref(reply);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
         qtest_add_func("/best1600/audio/media-client", test_media_client);
+        qtest_add_func("/best1600/bt/observation", test_bt_observation);
     }
     return g_test_run();
 }

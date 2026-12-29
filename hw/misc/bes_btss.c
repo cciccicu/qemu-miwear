@@ -829,6 +829,8 @@ static void bes_btss_init(Object *obj)
     BesBtssState *s = BES_BTSS(obj);
 
     object_property_add_bool(obj, "page-scan", bes_btss_page_scan, NULL);
+    object_property_add_str(obj, "pending-just-works-peer",
+                            btss_pending_peer, NULL);
     memory_region_init_io(&s->btcmu, obj, &btss_btcmu_ops, s, "bes.bt-cmu",
                           0x400);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->btcmu);

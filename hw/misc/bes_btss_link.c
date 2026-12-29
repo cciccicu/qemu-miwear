@@ -1547,6 +1547,30 @@ static bool parse_bdaddr(const char *str, uint8_t *addr)
     return true;
 }
 
+/*
+ * Narrow, read-only observation of a pending BR/EDR Just Works request.
+ * Report the public address only while the remote host has replied and the
+ * local host has not. Never expose a comparison value. The guest Bluetooth
+ * framework remains responsible for consent and the controller for pairing.
+ */
+char *btss_pending_peer(Object *obj, Error **errp)
+{
+    const BesBtssState *s = BES_BTSS(obj);
+    const BesBtssHost *peer = &s->host[BTSS_PEER];
+    const uint8_t *a = peer->bdaddr;
+
+    if (!s->radio_open || s->link.state != BTSS_LINK_UP ||
+        s->link.sec != BTSS_SEC_CONFIRM || s->link.sec_init != BTSS_PEER ||
+        s->link.authenticated || s->link.encrypted || s->link.mitm ||
+        s->link.passkey_entry || peer->io_cap != IO_NO_IO ||
+        peer->oob || s->host[BTSS_BAND].oob ||
+        !peer->replied || s->host[BTSS_BAND].replied) {
+        return g_strdup("");
+    }
+    return g_strdup_printf("%02X:%02X:%02X:%02X:%02X:%02X",
+                           a[5], a[4], a[3], a[2], a[1], a[0]);
+}
+
 void btss_link_realize(BesBtssState *s, Error **errp)
 {
     static const char *const dflt[BTSS_SIDES] = {
