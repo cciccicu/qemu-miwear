@@ -18,6 +18,7 @@
 #include "hw/i2c/i2c.h"
 #include "hw/misc/bes_ispi.h"
 #include "hw/misc/aw86225.h"
+#include "hw/misc/fs1818.h"
 #include "hw/arm/bes_board.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/input/gpio_keys.h"
@@ -579,6 +580,7 @@ static const BesBoard bes_boards[] = {
         .panel_x_offset = 24,
         .dsi_panel_id = 0x200135,
         .charger = { TYPE_SY6103X, 1, 0x07, -1 },
+        .amplifier = { TYPE_FS1818, 0, 0x34, -1 },
         .haptic = { TYPE_AW86225, 1, 0x58, -1 },
         .light = { "w1150.als", 2, 0x48, -1 },
         .touch = { .type = TYPE_ZINITIX_TS, .bus = 2, .addr = 0x20,
@@ -647,6 +649,7 @@ static const BesBoard bes_boards[] = {
         .charger = { TYPE_SY6103X, 0, 0x07, -1 },
         /* W1150 on I2C5 at 0x48 (sub_C4DEE58 / sub_C4EE348); without it the
          * probe's error path frees a static pointer and asserts */
+        .amplifier = { TYPE_FS1818, 1, 0x34, -1 },
         .haptic = { TYPE_AW86225, 4, 0x58, -1 },
         .light = { "w1150.als", 5, 0x48, -1 },
         /* touch (sub_C4DE8BC): Zinitix on I2C5 at 0x20, interrupt pin
@@ -725,6 +728,7 @@ static const BesBoard bes_boards[] = {
         .lcd_reset_gpio = 64,
         .dsi_panel_id = 0x200145, .lcd_te_gpio = 65,
         .charger = { TYPE_SY6103X, 0, 0x07, -1 },
+        .amplifier = { TYPE_FS1818, 1, 0x34, -1 },
         .haptic = { TYPE_AW86225, 4, 0x58, -1 },
         .light = { "w1150.als", 5, 0x48, -1 },
         .touch = { .type = TYPE_ZINITIX_TS, .bus = 5, .addr = 0x20,
@@ -1572,6 +1576,12 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                                  board->touch.reset_gpio,
                                  qdev_get_gpio_in_named(DEVICE(tp), "reset", 0));
         }
+    }
+
+    if (board->amplifier.type) {
+        const BesBoardI2C *a = &board->amplifier;
+
+        i2c_slave_create_simple(i2c_bus[a->bus], a->type, a->addr);
     }
 
     if (board->haptic.type) {

@@ -303,6 +303,58 @@ static uint32_t i2c_read_be(QTestState *s, uint32_t base, uint8_t reg,
     return result;
 }
 
+static void amplifier_write(QTestState *s, uint32_t bus, uint8_t reg,
+                            uint16_t value)
+{
+    qtest_writel(s, bus + 0x10, reg);
+    qtest_writel(s, bus + 0x10, value >> 8);
+    qtest_writel(s, bus + 0x10, 0x200 | (value & 0xff));
+}
+
+static void test_amplifier(void)
+{
+    static const struct {
+        const char *board;
+        const char *chip;
+        uint32_t bus;
+    } watches[] = {
+        { "o65", "best1502x", 0x40005000 },
+        { "p65", "best1502p", 0x40006000 },
+        { "p65gl", "best1502p", 0x40006000 },
+    };
+
+    for (size_t i = 0; i < G_N_ELEMENTS(watches); i++) {
+        g_autofree char *nand = NULL;
+        uint32_t bus = watches[i].bus;
+        QTestState *s = init_board(watches[i].board, watches[i].chip, &nand);
+
+        qtest_writel(s, bus + 4, 0x34);
+        qtest_writel(s, bus + 0x6c, 1);
+        g_assert_cmphex(i2c_read_be(s, bus, 3, 2), ==, 0x0600);
+        amplifier_write(s, bus, 3, 0);
+        g_assert_cmphex(i2c_read_be(s, bus, 3, 2), ==, 0x0600);
+
+        /* Only a complete 16-bit write changes the configuration. */
+        amplifier_write(s, bus, 4, 0x8a30);
+        i2c_write_reg(s, bus, 4, 0xff);
+        g_assert_cmphex(i2c_read_be(s, bus, 4, 2), ==, 0x8a30);
+        amplifier_write(s, bus, 9, 2);
+        g_assert_cmphex(i2c_read_be(s, bus, 0x90, 2), ==, 3);
+        g_assert_cmphex(i2c_read_be(s, bus, 4, 2), ==, 0);
+        amplifier_write(s, bus, 0xc0, 0x142e);
+        amplifier_write(s, bus, 9, 0);
+        g_assert_cmphex(i2c_read_be(s, bus, 0, 2) & 2, ==, 2);
+        g_assert_cmphex(i2c_read_be(s, bus, 0xc0, 2), ==, 0x942e);
+        amplifier_write(s, bus, 9, 8);
+        g_assert_cmphex(i2c_read_be(s, bus, 0xbd, 2) & 2, ==, 2);
+        amplifier_write(s, bus, 9, 1);
+        g_assert_cmphex(i2c_read_be(s, bus, 0xbd, 2) & 2, ==, 0);
+        g_assert_cmphex(i2c_read_be(s, bus, 0xc0, 2), ==, 0x142e);
+        qtest_quit(s);
+        unlink(nand);
+    }
+}
+
 static void test_w1150(void)
 {
     g_autofree char *nand = NULL;
@@ -716,6 +768,7 @@ int main(int argc, char **argv)
         qtest_add_func("/best15xx/light/w1150", test_w1150);
         qtest_add_func("/best15xx/sens/1502x", test_hub_x);
         qtest_add_func("/best15xx/sens/1502p", test_hub_p);
+        qtest_add_func("/best15xx/pcm/amplifier", test_amplifier);
         qtest_add_func("/best15xx/pcm/dma", test_pcm_dma);
         qtest_add_func("/best15xx/pcm/queue", test_pcm_queue);
         qtest_add_func("/best15xx/pcm/capture", test_pcm_capture);

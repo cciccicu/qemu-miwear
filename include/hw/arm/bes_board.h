@@ -122,6 +122,7 @@ typedef struct BesBoard {
 
     BesModemPins modem;         /* UWS6121 on UART1 if populated */
     BesBoardI2C touch;
+    BesBoardI2C amplifier;
     BesBoardI2C haptic;         /* actuator controller */
     BesBoardI2C light;          /* ambient light / PPG front end, -1 irq */
     BesBoardI2C nfc;
