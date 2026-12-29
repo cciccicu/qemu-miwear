@@ -1,0 +1,149 @@
+/*
+ * BEST1600 shared SRAM and interprocessor transport tests.
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "qemu/osdep.h"
+#include "qemu/bswap.h"
+#include "libqtest.h"
+
+/* Minimal V4 memory layout. No firmware or guest instructions are needed. */
+static void make_image(const char *path, uint32_t offset)
+{
+    uint8_t header[4096] = { 0 };
+    uint32_t base = 0x2c000000 + offset;
+
+    stl_le_p(header, 0xffffffff);
+    stl_le_p(header + 4, 0x40000);
+    stl_le_p(header + 12, base + 0x100);
+    stw_le_p(header + 0x10, 0x4814); /* MSP and MSPLIM literals */
+    stl_le_p(header + 0x12, 0x8808f380);
+    stw_le_p(header + 0x16, 0x4814);
+    stl_le_p(header + 0x18, 0x880af380);
+    stl_le_p(header + 0x64, 0x20040000);
+    stl_le_p(header + 0x68, 0x20000000);
+    snprintf((char *)header + 0x100, 256,
+             "CHIP=best1600\nFLASH_BASE=0x28000000\n"
+             "OTA_CODE_OFFSET=0x%x\nFLASH_SIZE=0x1000000\n", offset);
+    stl_le_p(header + sizeof(header) - 4, base);
+    g_assert_true(g_file_set_contents(path, (char *)header, sizeof(header),
+                                      NULL));
+}
+
+static QTestState *init_board(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("best1600-XXXXXX", NULL);
+    g_autofree char *ap = NULL, *tee = NULL, *bth = NULL;
+    QTestState *s;
+    int fd;
+
+    g_assert_nonnull(dir);
+    ap = g_build_filename(dir, "vela_ap.bin", NULL);
+    tee = g_build_filename(dir, "vela_tee.bin", NULL);
+    make_image(ap, 0x100000);
+    make_image(tee, 0x20000);
+    fd = g_file_open_tmp("best1600-nor-XXXXXX", &bth, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 4 * 1024 * 1024), ==, 0);
+    close(fd);
+    s = qtest_initf("-M miwear,profile=n62,sensor-nor='%s' -kernel '%s'",
+                    bth, ap);
+    unlink(bth);
+    unlink(tee);
+    unlink(ap);
+    rmdir(dir);
+    return s;
+}
+
+#define TABLE     0x2048b000
+#define VDEV      (TABLE + 0x48)
+#define RX        (TABLE + 0xd0)
+#define TX        (TABLE + 0x1b0)
+#define RX_BUF    (TABLE + 0x290)
+#define TX_BUF    (TABLE + 0x2290)
+#define KICK      0x500000b8
+#define AVAIL     0x80
+#define USED      0x98
+#define NS_LEN    56
+
+static void init_ring(QTestState *s, unsigned index, uint32_t base,
+                      uint32_t buf, bool write)
+{
+    uint32_t config = VDEV + 28 + index * 20;
+
+    qtest_writel(s, config, base);
+    qtest_writel(s, config + 4, 8);
+    qtest_writel(s, config + 8, 8);
+    qtest_writeq(s, base, buf);
+    qtest_writel(s, base + 8, 1024);
+    qtest_writew(s, base + 12, write ? 2 : 0);
+}
+
+static void send_ns(QTestState *s, uint16_t idx, const char *name,
+                    uint32_t flags)
+{
+    uint8_t msg[NS_LEN] = { 0 };
+
+    stl_le_p(msg, 1030);
+    stl_le_p(msg + 4, 53);
+    stw_le_p(msg + 12, NS_LEN - 16);
+    g_strlcpy((char *)msg + 16, name, 32);
+    stl_le_p(msg + 48, 1030);
+    stl_le_p(msg + 52, flags);
+    qtest_memwrite(s, TX_BUF, msg, sizeof(msg));
+    qtest_writew(s, TX + AVAIL + 2, idx);
+    qtest_writel(s, KICK, 1 << 4);
+    g_assert_cmpuint(qtest_readw(s, TX + USED + 2), ==, idx);
+}
+
+static void test_media_client(void)
+{
+    const char *name = "sk:md:audio:2";
+    QTestState *s = init_board();
+    uint8_t reply[NS_LEN];
+
+    qtest_writel(s, TABLE, 1);
+    qtest_writel(s, TABLE + 4, 1);
+    qtest_writel(s, TABLE + 16, VDEV - TABLE);
+    qtest_writel(s, VDEV, 3);
+    qtest_writel(s, VDEV + 4, 7);
+    qtest_writeb(s, VDEV + 24, 4);
+    qtest_writeb(s, VDEV + 25, 2);
+    init_ring(s, 0, RX, RX_BUF, true);
+    init_ring(s, 1, TX, TX_BUF, false);
+    qtest_writew(s, RX + AVAIL + 2, 1);
+    send_ns(s, 1, "rpmsg-sensor", 0);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 0);
+    send_ns(s, 2, name, 0);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 1);
+    g_assert_cmpuint(qtest_readl(s, RX + USED + 4), ==, 0);
+    g_assert_cmpuint(qtest_readl(s, RX + USED + 8), ==, NS_LEN);
+    qtest_memread(s, RX_BUF, reply, sizeof(reply));
+    g_assert_cmpuint(ldl_le_p(reply + 4), ==, 53);
+    g_assert_cmpuint(lduw_le_p(reply + 12), ==, NS_LEN - 16);
+    g_assert_cmpmem(reply + 16, strlen(name) + 1, name, strlen(name) + 1);
+    g_assert_cmpuint(ldl_le_p(reply), ==, ldl_le_p(reply + 48));
+    g_assert_cmpuint(ldl_le_p(reply + 52), ==, 1); /* NS_DESTROY */
+    qtest_writew(s, RX + AVAIL + 2, 2);
+    send_ns(s, 3, name, 1); /* no reply to DESTROY */
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 1);
+    /* A read-only descriptor cannot carry a name service response. */
+    qtest_writew(s, RX + 12, 0);
+    qtest_writel(s, RX_BUF, 0x12345678);
+    send_ns(s, 4, name, 0);
+    g_assert_cmphex(qtest_readl(s, RX_BUF), ==, 0x12345678);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 1);
+    /* Recycle a writable descriptor. A fresh connection is refused too. */
+    qtest_writew(s, RX + 12, 2);
+    send_ns(s, 5, "s:md:audio:3", 0);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 2);
+    qtest_quit(s);
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+    if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best1600/audio/media-client", test_media_client);
+    }
+    return g_test_run();
+}
