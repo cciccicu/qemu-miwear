@@ -75,6 +75,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/bes_pmu.h"
+#include "hw/rtc/bes_rtc.h"
 #include "system/runstate.h"
 #include "trace.h"
 
@@ -219,6 +220,11 @@ bool bes_pmu_pwrkey_pressed(BesPmuState *s)
     return s->pwrkey_pressed;
 }
 
+/* 1502P and 1503 use the same calendar on page 1 (PMU 0x10e). */
+#define PMU_RTC_CONFIG 0x0e
+#define PMU_RTC_BASE 0x0f
+#define PMU_RTC_TIME_LOAD BIT(0)
+
 static unsigned bes_pmu_dev(BesPmuState *s)
 {
     return extract32(s->sspcr1, 7, 4);
@@ -229,11 +235,25 @@ static void bes_pmu_exec(BesPmuState *s, uint32_t cmd)
     unsigned dev = bes_pmu_dev(s);
     unsigned page = s->cur_page[dev];
     unsigned off = (cmd >> 18) & 0xFF;
+    bool ana_1502x = dev == 1 && (s->chip_id >> 4) == 0x152;
+    bool rtc = dev == BES_ISPI_DEV_PMU && page == 1 &&
+               (s->chip_id >> 4) != 0x152;
     uint16_t val;
 
     if (cmd & (1u << 26)) {
         /* read command: produce the RX word */
-        if (dev == BES_ISPI_DEV_PMU && off == BES_PMU_REG_CHIP_ID) {
+        if (rtc && off >= PMU_RTC_BASE + BES_RTC_MIN_SEC &&
+            off <= PMU_RTC_BASE + BES_RTC_YEARS) {
+            val = bes_rtc_read(s->rtc_delta, off - PMU_RTC_BASE);
+        } else if (ana_1502x && page == 1 && off == 0x84) {
+            /* RCOSC48M: ideal oscillator, measured count equals the
+             * programmed goal after one reference counting window. */
+            val = 0;
+            if (s->rcosc_ready_ns &&
+                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->rcosc_ready_ns) {
+                val = (s->regs[dev][1][0x82] << 3) | BIT(2);
+            }
+        } else if (dev == BES_ISPI_DEV_PMU && off == BES_PMU_REG_CHIP_ID) {
             val = s->chip_id;
         } else if (dev == BES_ISPI_DEV_PMU && page == 0 &&
                    off == BES_PMU_REG_SEQ_STATUS) {
@@ -264,8 +284,21 @@ static void bes_pmu_exec(BesPmuState *s, uint32_t cmd)
     /* write command */
     val = (cmd >> 2) & 0xFFFF;
     trace_bes_ispi_write(dev, page, off, val);
-    if (off == 0) {
-        /* offset 0 write = page select (0xA000 | page << 4) */
+    if (ana_1502x && page == 1 && off == 0x81) {
+        /* reg_analog_best1502x.h: CALIB_EN and LLC_SFT_RSTN,
+         * 0x183 divides the 12 MHz reference (400 -> 3200 @ 48 MHz
+         * over two periods). Dropping either bit cancels calibration. */
+        uint32_t div = s->regs[dev][1][0x83];
+
+        if ((val & 3) != 3) {
+            s->rcosc_ready_ns = 0;
+        } else if (!s->rcosc_ready_ns && div) {
+            s->rcosc_ready_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                (int64_t)div * 1000 / 6;
+        }
+    }
+    if (off == (ana_1502x ? 0x60 : 0)) {
+        /* CS1 uses 0x60 on 1502X; other targets use register zero. */
         if ((val & 0xFF0F) == 0xA000) {
             s->cur_page[dev] = (val >> 4) & 0xF;
             if (s->cur_page[dev] >= BES_ISPI_PAGES) {
@@ -288,6 +321,10 @@ static void bes_pmu_exec(BesPmuState *s, uint32_t cmd)
         return;
     }
     s->regs[dev][page][off] = val;
+    if (rtc && off == PMU_RTC_CONFIG && (val & PMU_RTC_TIME_LOAD)) {
+        s->regs[dev][page][off] &= ~PMU_RTC_TIME_LOAD;
+        bes_rtc_load(&s->rtc_delta, &s->regs[dev][page][PMU_RTC_BASE]);
+    }
     if (dev == BES_ISPI_DEV_PMU && page == 0 &&
         (off == BES_PMU_REG_IRQ_EN1 || off == BES_PMU_REG_IRQ_EN2 ||
          off == BES_PMU_REG_CHARGER_CFG || off == BES_PMU_REG_WDT_CFG)) {
@@ -409,10 +446,16 @@ static void bes_pmu_reset(DeviceState *dev)
     memset(s->ssp_misc, 0, sizeof(s->ssp_misc));
     s->ispi_rx = 0;
     s->ispi_rx_valid = false;
+    s->rcosc_ready_ns = 0;
     memset(s->cur_page, 0, sizeof(s->cur_page));
     memset(s->regs, 0, sizeof(s->regs));
     /* 0x4F: PMU power-on reason / power key / VBUS presence (bit 0 = on) */
     s->regs[BES_ISPI_DEV_PMU][0][0x4F] = 1;
+    if ((s->chip_id >> 4) != 0x152) {
+        /* Powered RTC, as on a charged watch. PMU_REG_NOT_RESET_61
+         * bit 1 = RTC enabled, bit 0 = the first battery insert is past. */
+        s->regs[BES_ISPI_DEV_PMU][0][0x61] = BIT(1) | BIT(0);
+    }
     s->pwrkey_events = 0;
     s->chg_events = 0;
     timer_del(s->wdt_timer);

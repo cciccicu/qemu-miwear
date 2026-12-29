@@ -9,6 +9,9 @@
 
 #include "hw/core/sysbus.h"
 
+#define TYPE_BEST1600_AONCMU    "best1600.aoncmu"
+#define TYPE_BEST1600_CMU       "best1600.cmu"
+#define TYPE_BEST1600_SUBCMU    "best1600.subcmu"
 #define TYPE_BEST1700_CMU       "best1700.cmu"
 #define TYPE_BEST1700_AONCMU    "best1700.aoncmu"
 #define TYPE_BEST1700_BTHCMU    "best1700.bthcmu"
@@ -26,8 +29,9 @@ OBJECT_DECLARE_TYPE(Best1700CmuState, Best1700CmuClass, BEST1700_CMU)
 /* MCU_CMU mailbox channels to the Bluetooth core */
 #define BEST1700_BT_ISYS_CHANNELS   4
 
-/* AON_CMU: boot address of the M55C1 core, bits [31:7] (its own view) */
+/* AON_CMU: boot addresses for the secondary cores, bits [31:7] (its own view) */
 #define BEST1700_AONCMU_M55C1_VTOR  0xB4
+#define BEST1700_AONCMU_BTHC0_VTOR  0xB8
 
 struct Best1700CmuState {
     SysBusDevice parent_obj;
@@ -40,6 +44,8 @@ struct Best1700CmuState {
 
     qemu_irq ipc[32];           /* MCU_CMU: one line per inter-core bit */
     qemu_irq cpu_run;           /* AON_CMU: M55C1 released from hold */
+    qemu_irq sens_run;          /* AON_CMU: sensor hub out of reset */
+    qemu_irq bth_run;           /* AON_CMU: BTHC0 out of reset */
     bool cpu_held;              /* hold bit seen set since reset */
 
     /* intersys mailbox (MCU_CMU and BTH_CMU) */
@@ -61,6 +67,9 @@ struct Best1700CmuState {
 };
 
 /* pair the intersys mailbox halves of the MCU_CMU and the BTH_CMU */
+void best1600_audio_link(MemoryRegion *ram, qemu_irq notify);
+void best1600_mailboxes(DeviceState *ap, DeviceState *bth, DeviceState *sens);
+
 void best1700_cmu_link_intersys(Best1700CmuState *mcu, Best1700CmuState *bth);
 
 struct Best1700CmuClass {

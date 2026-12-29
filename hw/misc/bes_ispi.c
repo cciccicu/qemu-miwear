@@ -85,11 +85,13 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bitops.h"
 #include "qemu/log.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/bes_ispi.h"
-#include "hw/misc/bes_pmu.h"
+#include "hw/rtc/bes_rtc.h"
+#include "trace.h"
 
 #define ISPI_OFF_STATUS       0x00
 #define ISPI_OFF_CTRL         0x04
@@ -100,6 +102,8 @@
 
 #define ISPI_CS(s)            (((s)->ctrl >> 7) & 0xF)
 #define ISPI_CS_PMU           0
+#define PMU_RTC_CONFIG        0x178
+#define PMU_RTC_BASE          0x179
 #define ISPI_CS_PSRAM_PHY     5
 #define ISPI_CS_CHIPID        7
 
@@ -110,6 +114,26 @@
 #define PMU_REG_GPIO_GROUP    0xBE    /* + group offset: clear, enable */
 
 static const uint8_t pmu_gpio_group_off[4] = { 0, 6, 11, 17 };
+
+/* BEST1700 hal_gpadc_adc2volt_calib: at 800 and 1050 mV the
+ * untrimmed converter reads 1712 and 2260 (p62 boot UART). The
+ * 150x PMU uses a different ADC and register width. */
+static uint16_t bes_ispi_adc_code(BesIspiState *s, unsigned ch)
+{
+    int64_t mv = s->gpadc_mv[ch];
+    int64_t code = 1712 + (mv - 800) * (2260 - 1712) / 250;
+
+    if (s->best1600) {
+        /* 12-bit GPADC with two input ranges. Inverse of the two
+         * untrimmed linear segments in O63 AP+0x575c50. */
+        if (ch == 1 || ch == 5 || ch == 6) {
+            return MIN(MAX(code, 0), 0xfff);
+        } else {
+            code = 1984 + (mv - 900) * (mv <= 900 ? 272 : 276) / 500;
+        }
+    }
+    return MIN(MAX(code, 0), 0xfff);
+}
 
 static bool bes_ispi_gpadc_wired(const BesIspiState *s)
 {
@@ -125,68 +149,207 @@ static bool bes_ispi_gpadc_wired(const BesIspiState *s)
 
 static void bes_ispi_pmu_irq_update(BesIspiState *s)
 {
-    qemu_set_irq(s->pmu_irq, s->pmu_gpio_isr != 0);
+    uint16_t *reg = s->regs_slave[ISPI_CS_PMU];
+    bool adc = s->best1600 && (reg[0x52] & reg[0x26] & reg[0x27]);
+
+    qemu_set_irq(s->pmu_irq, s->pmu_gpio_isr || s->pwr_key_irq || adc);
 }
 
-static void bes_ispi_tx(BesIspiState *s, uint32_t value, unsigned size)
+/* GPADC_CTRL_VER >= 5 (PMU 0x186). Acknowledge via RAW_STS itself.
+ * The interval counter is in 1.024 us units, per hal_gpadc_open().
+ * Complete one sample on START, then periodically while INTVL_EN is set.
+ * An unread sample stays latched, irrespective of the interrupt mask. */
+static void bes_ispi_gpadc_done(void *opaque)
 {
+    BesIspiState *s = opaque;
+    uint16_t *r = s->regs_slave[ISPI_CS_PMU];
+
+    r[0x52] |= r[0x24] & r[0x27] & 0xff;
+    bes_ispi_pmu_irq_update(s);
+    if ((r[0x1f] & BIT(12)) && r[0x23] && (r[0x24] & 0xff)) {
+        timer_mod(&s->gpadc_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1024 * r[0x23]);
+    }
+}
+
+/*
+ * O62 ITCM 0x562d4/0x563a8: pins 82..141 use low data bytes, in
+ * irregularly spaced banks. The 1806P uses the high byte of the first
+ * register of each three-register group for pins 99..130
+ * (pmu_best1700.o:pmu_gpio_pin_set). The low byte controls direction.
+ */
+static void bes_ispi_gpio_drive(BesIspiState *s, unsigned reg, uint16_t diff)
+{
+    static const uint16_t data1600[] = {
+        0x12b, 0x130, 0x133, 0x137, 0x13a, 0x13e, 0x141, 0x144,
+    };
+    static const uint16_t data1700[] = { 0xb1, 0xb4, 0xb7, 0xba };
+    const uint16_t *data = s->best1600 ? data1600 : data1700;
+    unsigned groups = s->best1600 ? ARRAY_SIZE(data1600) : ARRAY_SIZE(data1700);
+    unsigned shift = s->best1600 ? 0 : 8;
+    unsigned i, bit;
+
+    if (!extract32(diff, shift, 8)) {
+        return;
+    }
+    for (i = 0; i < groups; i++) {
+        if (data[i] != reg) {
+            continue;
+        }
+        for (bit = 0; bit < 8 && i * 8 + bit < BES_ISPI_PMU_GPIOS; bit++) {
+            if (diff & BIT(shift + bit)) {
+                qemu_set_irq(s->pmu_out[i * 8 + bit],
+                             extract32(s->regs_slave[ISPI_CS_PMU][reg],
+                                       shift + bit, 1));
+            }
+        }
+        return;
+    }
+}
+
+static void bes_ispi_tx(BesIspiPort *port, uint32_t value, unsigned size)
+{
+    BesIspiState *s = port->owner;
+
     /* 命令字按小端字节流收集，满 4 字节立即执行（全双工，应答同时入 RX） */
     while (size--) {
-        s->tx |= (value & 0xFF) << (8 * s->tx_cnt);
+        port->tx |= (value & 0xFF) << (8 * port->tx_cnt);
         value >>= 8;
-        if (++s->tx_cnt == 4) {
-            uint32_t cmd = s->tx;
-            uint16_t reg = (cmd >> 18) & 0x3FF;
+        if (++port->tx_cnt == 4) {
+            uint32_t cmd = port->tx;
+            uint32_t read_bit = s->best1600 ? (1u << 26) : (1u << 28);
+            uint16_t reg = (cmd & (read_bit - 1)) >> 18;
 
-            if (cmd & 0x10000000) {
+            if (s->best1600) {
+                unsigned cs = ISPI_CS(port);
+                uint16_t data = (cmd >> 2) & 0xffff;
+
+                /* ITCM+0x518c4: eight-bit addresses, page latch on
+                 * register zero. Selecting a page does not change ID. */
+                if (!(cmd & read_bit) && reg == 0 &&
+                    (data & 0xff0f) == 0xa000 && ((data >> 4) & 15) <= 4) {
+                    port->page[cs] = (data >> 4) & 15;
+                    port->rx = 0;
+                    port->rx_bits = 32;
+                    port->tx = 0;
+                    port->tx_cnt = 0;
+                    return;
+                }
+                reg |= port->page[cs] << 8;
+            }
+            if (cmd & read_bit) {
                 /* 读命令：从设备寄存器值。SPI 全双工应答带 2 位前导：
                  * 从机在收到命令后第 2 拍才开始回数据，32 位 RX 里
                  * 有效值在 bit[17:2]（固件 (rx>>2)&0xFFFF 取用——
                  * 运行时实证：RX=0x1700 时固件算得 buf=0x05C0）。 */
                 uint16_t v;
 
-                v = s->regs_slave[ISPI_CS(s)][reg];
-                if (ISPI_CS(s) == ISPI_CS_PSRAM_PHY && reg == 0x51) {
+                v = s->regs_slave[ISPI_CS(port)][reg];
+                if (ISPI_CS(port) == ISPI_CS_PMU &&
+                    reg >= PMU_RTC_BASE + BES_RTC_MIN_SEC &&
+                    reg <= PMU_RTC_BASE + BES_RTC_YEARS) {
+                    v = bes_rtc_read(s->rtc_delta, reg - PMU_RTC_BASE);
+                } else if (ISPI_CS(port) == ISPI_CS_PSRAM_PHY && reg == 0x51) {
                     v = (v & ~0x1FF) | 0x40 | 0x10;
-                } else if (ISPI_CS(s) == ISPI_CS_PMU &&
+                } else if (s->best1600 && ISPI_CS(port) == ISPI_CS_PMU &&
+                           reg >= 0x145 && reg <= 0x148) {
+                    v = s->pmu_gpio_in >> (16 * (reg - 0x145));
+                } else if (s->best1600 && ISPI_CS(port) == ISPI_CS_PMU &&
+                           reg >= 0x169 && reg <= 0x170) {
+                    v = s->pmu_gpio_isr >> (16 * ((reg - 0x169) % 4));
+                } else if (!s->best1600 && ISPI_CS(port) == ISPI_CS_PMU &&
                            (reg == PMU_REG_GPIO_IN0 ||
                             reg == PMU_REG_GPIO_IN1)) {
                     v = s->pmu_gpio_in >> (reg == PMU_REG_GPIO_IN1 ? 16 : 0);
-                } else if (ISPI_CS(s) == ISPI_CS_PMU && reg == 0x5E) {
-                    v = (v & ~0x204) | (s->ac_on ? 4 : 0) |
+                } else if (ISPI_CS(port) == ISPI_CS_PMU && reg == 0x5E) {
+                    v = (v & ~0xe04) | s->pwr_key_irq | (s->ac_on ? 4 : 0) |
                         (s->pwr_key ? 0x200 : 0);
-                } else if (ISPI_CS(s) == ISPI_CS_PMU &&
+                } else if (!s->best1600 && ISPI_CS(port) == ISPI_CS_PMU &&
                            (reg == PMU_REG_GPIO_IRQ0 ||
                             reg == PMU_REG_GPIO_IRQ1)) {
                     v = s->pmu_gpio_isr >>
                         (reg == PMU_REG_GPIO_IRQ1 ? 16 : 0);
-                } else if (ISPI_CS(s) == ISPI_CS_PMU && reg == 0x50 &&
+                } else if (ISPI_CS(port) == ISPI_CS_PMU && s->best1600 &&
+                           reg == 0x53) {
+                    const uint16_t *pmu = s->regs_slave[ISPI_CS_PMU];
+
+                    v = pmu[0x52] & pmu[0x26] & pmu[0x27];
+                } else if (ISPI_CS(port) == ISPI_CS_PMU && !s->best1600 &&
+                           reg == 0x50 &&
                            bes_ispi_gpadc_wired(s)) {
                     /* GPADC conversion ready for all channels */
                     v |= 0xFF;
-                } else if (ISPI_CS(s) == ISPI_CS_PMU &&
+                } else if (ISPI_CS(port) == ISPI_CS_PMU &&
                            reg >= 0x56 && reg <= 0x5D &&
                            bes_ispi_gpadc_wired(s)) {
                     unsigned ch = reg - 0x56;
 
-                    v = bes_pmu_gpadc_code(s->gpadc_mv[ch] * 1000);
+                    v = bes_ispi_adc_code(s, ch);
                 }
-                s->rx = (uint32_t)v << 2;
+                trace_bes_ispi_read(ISPI_CS(port), reg >> 8, reg & 0xff, v);
+                port->rx = (uint32_t)v << 2;
                 qemu_log_mask(LOG_UNIMP, "bes.ispi: cs%u read reg 0x%03x -> "
-                              "0x%04x\n", ISPI_CS(s), reg, v);
+                              "0x%04x\n", ISPI_CS(port), reg, v);
             } else {
                 /* 写命令：值在 bit[17:2]；写事务的 RX 内容无效 */
-                uint16_t *r = s->regs_slave[ISPI_CS(s)];
+                uint16_t *r = s->regs_slave[ISPI_CS(port)];
+                uint16_t data = (cmd >> 2) & 0xffff;
+                uint16_t diff = r[reg] ^ data;
 
-                r[reg] = (cmd >> 2) & 0xFFFF;
-                if (ISPI_CS(s) == ISPI_CS_PMU && reg == 0x4F &&
+                trace_bes_ispi_write(ISPI_CS(port), reg >> 8, reg & 0xff, data);
+                if (s->best1600 && ISPI_CS(port) == ISPI_CS_PMU &&
+                    reg == 0x52) {
+                    r[reg] &= ~data;
+                } else {
+                    r[reg] = data;
+                }
+                if (ISPI_CS(port) == ISPI_CS_PMU && reg == 0x4F &&
                     (r[reg] & 0x8000)) {
                     r[reg] = (r[reg] & ~0xC0) | 0x40;
                 }
-                if (ISPI_CS(s) == ISPI_CS_PMU) {
+                if (ISPI_CS(port) == ISPI_CS_PMU) {
                     int g;
 
-                    for (g = 0; g < 4; g++) {
+                    /*
+                     * Both PMUs use the same BCD fields. 0x186 loads
+                     * them on a minutes/seconds write with a staged date
+                     * (N62 AP +e70). 0x18f has a separate TIME_LOAD
+                     * strobe in CFG (Q63 AP +8494).
+                     */
+                    if (s->best1600 && reg == PMU_RTC_BASE &&
+                        r[PMU_RTC_BASE + BES_RTC_LOAD_DATE]) {
+                        bes_rtc_load(&s->rtc_delta, r + PMU_RTC_BASE);
+                    } else if (!s->best1600 && reg == PMU_RTC_CONFIG &&
+                               (data & BIT(0))) {
+                        r[reg] &= ~BIT(0);
+                        bes_rtc_load(&s->rtc_delta, r + PMU_RTC_BASE);
+                    }
+                    bes_ispi_gpio_drive(s, reg, diff);
+                    if (s->best1600) {
+                        if (reg == 0x4f) {
+                            if ((data & BIT(5)) && (r[0x24] & 0xff)) {
+                                /* First conversion, independent of interval. */
+                                timer_mod(&s->gpadc_timer,
+                                    qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                    20 * SCALE_US);
+                            } else {
+                                timer_del(&s->gpadc_timer);
+                            }
+                        }
+                        /* PMU GPIO W1C. O62 ITCM 0x54108 and 0x54272. */
+                        if (reg >= 0x161 && reg <= 0x168) {
+                            s->pmu_gpio_isr &= ~((uint64_t)r[reg] <<
+                                (16 * ((reg - 0x161) % 4)));
+                        }
+                        bes_ispi_pmu_irq_update(s);
+                    }
+                    /* pmu_general_irq_handler acknowledges the latched
+                     * edges at 0x5E (W1C), independently of GPIO IRQs. */
+                    if (reg == 0x5e) {
+                        s->pwr_key_irq &= ~r[reg];
+                        bes_ispi_pmu_irq_update(s);
+                    }
+                    for (g = 0; !s->best1600 && g < 4; g++) {
                         if (reg == PMU_REG_GPIO_GROUP +
                                    pmu_gpio_group_off[g]) {
                             s->pmu_gpio_isr &= ~((r[reg] & 0xFFu) << (8 * g));
@@ -194,63 +357,70 @@ static void bes_ispi_tx(BesIspiState *s, uint32_t value, unsigned size)
                         }
                     }
                 }
-                s->rx = 0;
+                port->rx = 0;
                 qemu_log_mask(LOG_UNIMP, "bes.ispi: cs%u write reg 0x%03x = "
-                              "0x%04x\n", ISPI_CS(s), reg, r[reg]);
+                              "0x%04x\n", ISPI_CS(port), reg, r[reg]);
             }
-            s->rx_bits = 32;
-            s->tx = 0;
-            s->tx_cnt = 0;
+            port->rx_bits = 32;
+            port->tx = 0;
+            port->tx_cnt = 0;
         }
     }
 }
 
-/* PMU GPIO input line n = pin 99 + n */
+/* BEST1600 has four 16-bit banks, BEST1700 four 8-bit banks. */
 static void bes_ispi_pmu_gpio_in(void *opaque, int n, int level)
 {
     BesIspiState *s = BES_ISPI(opaque);
-    unsigned g = n / 8;
-    uint16_t enable =
-        s->regs_slave[ISPI_CS_PMU][PMU_REG_GPIO_GROUP + 1 +
-                                   pmu_gpio_group_off[g]];
+    const uint16_t *regs = s->regs_slave[ISPI_CS_PMU];
+    bool enabled;
 
-    if (extract32(s->pmu_gpio_in, n, 1) == (level != 0)) {
+    if (extract64(s->pmu_gpio_in, n, 1) == (level != 0)) {
         return;
     }
-    s->pmu_gpio_in = deposit32(s->pmu_gpio_in, n, 1, level != 0);
-    if (enable & (1u << (n % 8))) {
-        s->pmu_gpio_isr |= 1u << n;
+    s->pmu_gpio_in = deposit64(s->pmu_gpio_in, n, 1, level != 0);
+    if (s->best1600) {
+        enabled = regs[0x149 + n / 16] & BIT(n % 16);
+    } else if (n < 32) {
+        int off = PMU_REG_GPIO_GROUP + 1 + pmu_gpio_group_off[n / 8];
+
+        enabled = regs[off] & BIT(n % 8);
+    } else {
+        return;
+    }
+    if (enabled) {
+        s->pmu_gpio_isr |= BIT_ULL(n);
         bes_ispi_pmu_irq_update(s);
     }
 }
 
 static uint64_t bes_ispi_read(void *opaque, hwaddr offset, unsigned size)
 {
-    BesIspiState *s = BES_ISPI(opaque);
+    BesIspiPort *port = opaque;
     uint32_t v;
 
     switch (offset) {
     case ISPI_OFF_CTRL:
-        v = s->ctrl | 0x2;              /* bit1: 引擎运行 */
+        v = port->ctrl | 0x2;              /* bit1: 引擎运行 */
         break;
     case ISPI_OFF_DATA:
         /* RX 按读取宽度从低位弹出 */
         if (size >= 4) {
-            v = s->rx;
+            v = port->rx;
         } else if (size == 2) {
-            v = s->rx & 0xFFFF;
+            v = port->rx & 0xFFFF;
         } else {
-            v = s->rx & 0xFF;
+            v = port->rx & 0xFF;
         }
-        s->rx >>= 8 * size;
-        s->rx_bits = (s->rx_bits > 8 * (int)size) ?
-                     s->rx_bits - 8 * size : 0;
+        port->rx = size >= 4 ? 0 : port->rx >> (8 * size);
+        port->rx_bits = (port->rx_bits > 8 * (int)size) ?
+                     port->rx_bits - 8 * size : 0;
         break;
     case ISPI_OFF_FIFO:
-        v = 0x2 | (s->rx_bits ? 0x4 : 0);
+        v = 0x2 | (port->rx_bits ? 0x4 : 0);
         break;
     default:
-        v = s->regs[offset >> 2];
+        v = port->regs[offset >> 2];
         break;
     }
 
@@ -262,28 +432,28 @@ static uint64_t bes_ispi_read(void *opaque, hwaddr offset, unsigned size)
 static void bes_ispi_write(void *opaque, hwaddr offset, uint64_t value,
                            unsigned size)
 {
-    BesIspiState *s = BES_ISPI(opaque);
+    BesIspiPort *port = opaque;
 
     qemu_log_mask(LOG_UNIMP, "bes.ispi: write off=0x%03x = 0x%08x\n",
                   (unsigned)offset, (unsigned)value);
 
     switch (offset) {
     case ISPI_OFF_DATA:
-        bes_ispi_tx(s, (uint32_t)value, size);
+        bes_ispi_tx(port, (uint32_t)value, size);
         break;
     case ISPI_OFF_CNT_RST:
-        s->tx = 0;                      /* 计数复位：丢弃收集状态 */
-        s->tx_cnt = 0;
+        port->tx = 0;                      /* 计数复位：丢弃收集状态 */
+        port->tx_cnt = 0;
         break;
     case ISPI_OFF_INTC:
         break;                          /* 清中断：消费 */
     case ISPI_OFF_CTRL:
-        s->ctrl = (uint32_t)value & ~0x2u;  /* bit1 恒报运行；片选等存下 */
+        port->ctrl = (uint32_t)value & ~0x2u;  /* bit1 恒报运行；片选等存下 */
         break;
     case ISPI_OFF_FIFO:
         break;                          /* 状态寄存器：只读 */
     default:
-        s->regs[offset >> 2] = (uint32_t)value;
+        port->regs[offset >> 2] = (uint32_t)value;
         break;
     }
 }
@@ -302,17 +472,31 @@ static void bes_ispi_reset(DeviceState *dev)
 {
     BesIspiState *s = BES_ISPI(dev);
 
-    memset(s->regs, 0, sizeof(s->regs));
-    s->tx = 0;
-    s->tx_cnt = 0;
-    s->rx = 0;
-    s->rx_bits = 0;
-    s->ctrl = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(s->ports); i++) {
+        BesIspiPort *port = &s->ports[i];
+
+        memset(port->regs, 0, sizeof(port->regs));
+        memset(port->page, 0, sizeof(port->page));
+        port->tx = port->tx_cnt = 0;
+        port->rx = port->rx_bits = 0;
+        port->ctrl = 0;
+    }
+    timer_del(&s->gpadc_timer);
     memset(s->regs_slave, 0, sizeof(s->regs_slave));
-    s->regs_slave[ISPI_CS_CHIPID][0] = 0x1700;  /* chip id 0x170 */
-    s->regs_slave[ISPI_CS_PMU][0] = 0x18F0;     /* metal id 0x18F */
-    s->regs_slave[ISPI_CS_PMU][1] = 0x0650;     /* PMU 1806P */
+    if (s->best1600) {
+        s->regs_slave[8][0] = 0x1600;
+        /* O62 AP+0x1258 reads the chip ID in bits 15:4. 0x186
+         * selects the PMU with GPIO IRQs (ITCM 0x566f4). */
+        s->regs_slave[ISPI_CS_PMU][0] = 0x1860;
+    } else {
+        s->regs_slave[ISPI_CS_CHIPID][0] = 0x1700;  /* chip id 0x170 */
+        s->regs_slave[ISPI_CS_PMU][0] = 0x18F0;     /* metal id 0x18F */
+        s->regs_slave[ISPI_CS_PMU][1] = 0x0650;     /* PMU 1806P */
+        /* pmu_boot_init tests the battery domain's first-power latch. */
+        s->regs_slave[ISPI_CS_PMU][0x197] = BIT(11);
+    }
     s->pmu_gpio_isr = 0;
+    s->pwr_key_irq = 0;
     bes_ispi_pmu_irq_update(s);
 }
 
@@ -324,10 +508,23 @@ static void bes_ispi_ac_on(void *opaque, int n, int level)
 /* hal_gpio 164 is active-low (bit 9 of PMU reg 0x5E, inverted by ROM) */
 static void bes_ispi_pwr_key(void *opaque, int n, int level)
 {
-    BES_ISPI(opaque)->pwr_key = !level;
+    BesIspiState *s = BES_ISPI(opaque);
+    uint16_t edge = level ? 2 : 1;
+
+    if (s->pwr_key == !level) {
+        return;
+    }
+    s->pwr_key = !level;
+    /* pmu_best1700.o: hal_pwrkey_set_irq uses bits 3:4 of 0x44.
+     * pmu_pwrkey_irq_value_to_state extracts bits 10:11 of 0x5e. */
+    if (s->regs_slave[ISPI_CS_PMU][0x44] & (edge << 3)) {
+        s->pwr_key_irq |= edge << 10;
+        bes_ispi_pmu_irq_update(s);
+    }
 }
 
 static const Property bes_ispi_props[] = {
+    DEFINE_PROP_BOOL("best1600", BesIspiState, best1600, false),
     DEFINE_PROP_UINT32("gpadc-ch0-mv", BesIspiState, gpadc_mv[0], 0),
     DEFINE_PROP_UINT32("gpadc-ch1-mv", BesIspiState, gpadc_mv[1], 0),
     DEFINE_PROP_UINT32("gpadc-ch2-mv", BesIspiState, gpadc_mv[2], 0),
@@ -342,9 +539,18 @@ static void bes_ispi_realize(DeviceState *dev, Error **errp)
 {
     BesIspiState *s = BES_ISPI(dev);
 
-    memory_region_init_io(&s->iomem, OBJECT(dev), &bes_ispi_ops, s,
-                          "bes.ispi", 0x1000);
-    sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
+    timer_init_ns(&s->gpadc_timer, QEMU_CLOCK_VIRTUAL,
+                  bes_ispi_gpadc_done, s);
+    for (unsigned i = 0; i < (s->best1600 ? 2 : 1); i++) {
+        BesIspiPort *port = &s->ports[i];
+
+        port->owner = s;
+        memory_region_init_io(&port->iomem, OBJECT(dev), &bes_ispi_ops, port,
+                              i ? "bes.ispi.bth" : "bes.ispi", 0x1000);
+        sysbus_init_mmio(SYS_BUS_DEVICE(dev), &port->iomem);
+    }
+    qdev_init_gpio_out_named(dev, s->pmu_out, "pmu-gpio-out",
+                             s->best1600 ? BES_ISPI_PMU_GPIOS : 32);
     qdev_init_gpio_in_named(dev, bes_ispi_pmu_gpio_in, "pmu-gpio",
                             BES_ISPI_PMU_GPIOS);
     qdev_init_gpio_in_named(dev, bes_ispi_ac_on, "ac-on", 1);
@@ -352,11 +558,17 @@ static void bes_ispi_realize(DeviceState *dev, Error **errp)
     qdev_init_gpio_out_named(dev, &s->pmu_irq, "pmu-irq", 1);
 }
 
+static void bes_ispi_unrealize(DeviceState *dev)
+{
+    timer_del(&BES_ISPI(dev)->gpadc_timer);
+}
+
 static void bes_ispi_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = bes_ispi_realize;
+    dc->unrealize = bes_ispi_unrealize;
     device_class_set_props(dc, bes_ispi_props);
     device_class_set_legacy_reset(dc, bes_ispi_reset);
 }

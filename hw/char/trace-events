@@ -141,3 +141,10 @@ stm32f2xx_usart_receive(char *id, uint8_t chr) " %s receiving '%c'"
 # riscv_htif.c
 htif_uart_write_to_host(uint8_t device, uint8_t cmd, uint64_t payload) "device: %u cmd: %02u payload: %016" PRIx64
 htif_uart_unknown_device_command(uint8_t device, uint8_t cmd, uint64_t payload) "device: %u cmd: %02u payload: %016" PRIx64
+
+# uws6121.c
+uws6121_pin(int pin, int level) "input=%d level=%d"
+uws6121_start(int port, unsigned cmd, uint32_t base, uint32_t size, uint32_t flags) "port=%d cmd=%#x area=%#x bytes=%u flags=%#x"
+uws6121_loaded(int port, size_t n) "port=%d bytes=%zu"
+uws6121_tx(int port, unsigned offset, unsigned count, unsigned total) "port=%d tx[%u:%u] total=%u"
+uws6121_sync(int port, uint8_t b) "port=%d sync byte=%02x"

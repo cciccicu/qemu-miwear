@@ -1,6 +1,8 @@
 config BES_BOARD
     bool
     select GPIO_KEYS
+    select PL022
+    select DPS310
 
 config BEST1503
     bool
@@ -31,6 +33,7 @@ config BEST1503
     select NCI_NFCC
     select ZINITIX_TS
     select HYNITRON_TS
+    select TMA525_TS
     select VSI_VGLITE
 
 config BEST1700

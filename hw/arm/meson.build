@@ -1,7 +1,7 @@
 arm_common_ss = ss.source_set()
 arm_common_ss.add(when: 'CONFIG_BES_BOARD', if_true: files('bes_board.c', 'mirage_profile.c'))
 arm_common_ss.add(when: 'CONFIG_BEST1503', if_true: files('best1503.c'))
-arm_common_ss.add(when: 'CONFIG_BEST1700', if_true: files('best1700.c'))
+arm_common_ss.add(when: 'CONFIG_BEST1700', if_true: files('bes_m55.c', 'best1600.c', 'best1700.c'))
 arm_common_ss.add(when: 'CONFIG_ARM_VIRT', if_true: files('virt.c'))
 arm_common_ss.add(when: 'CONFIG_ACPI', if_true: files('virt-acpi-build.c'))
 arm_common_ss.add(when: 'CONFIG_DIGIC', if_true: files('digic_boards.c'))

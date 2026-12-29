@@ -28,6 +28,7 @@ struct BesDmaState {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
     qemu_irq irq;
+    qemu_irq tx_done[BES_DMA_REQ_LINES];
 
     MemoryRegion *downstream;
     AddressSpace downstream_as;

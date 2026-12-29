@@ -368,7 +368,22 @@ static void bes_flash_rx_fill_dual(BesFlashState *s, const uint8_t *die,
 static void bes_flash_respond_reg(BesFlashState *s, const uint8_t *data,
                                   uint32_t len)
 {
-    if (bes_flash_dual(s)) {
+    uint32_t cmd = s->regs[FLASH_REG_000 / 4];
+
+    if (bes_flash_dual(s) && !(s->regs[FLASH_REG_204 / 4] & R204_RX_DATA_REORDER) &&
+        (s->regs[FLASH_REG_004 / 4] & R004_NEW_CMD_EN) &&
+        (cmd & (3 << 11)) == (2 << 11)) {
+        /* 1x register read sampled using 4x lanes on two chips. Without
+         * the reorder unit, D1 and D5 carry one bit each per FIFO byte,
+         * MSB first. N62 reads two words per byte of JEDEC ID. */
+        uint32_t i, n = MIN(R000_NEW_CMD_RX_LEN(cmd), len * 8);
+
+        for (i = 0; i < n && i < sizeof(s->rxbuf); i++) {
+            s->rxbuf[i] = (data[i / 8] & (0x80 >> (i % 8))) ? 0x22 : 0;
+        }
+        s->rx_cnt = i;
+        s->rx_pos = 0;
+    } else if (bes_flash_dual(s)) {
         bes_flash_rx_fill_dual(s, data, len);
     } else {
         bes_flash_rx_fill(s, data, len);

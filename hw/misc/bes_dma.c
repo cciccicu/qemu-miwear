@@ -129,7 +129,12 @@ static void bes_dma_item_done(BesDmaState *s, int c)
         ch->ctrl = address_space_ldl_le(&s->downstream_as, next + 12,
                                         MEMTXATTRS_UNSPECIFIED, NULL);
     } else {
+        unsigned dst = extract32(ch->conf, 6, 5);
         ch->conf &= ~DMA_CCONF_E;
+        /* End of the entire TX chain, not an intermediate descriptor. */
+        if (extract32(ch->conf, 11, 3) == 1 && dst < BES_DMA_REQ_LINES) {
+            qemu_irq_pulse(s->tx_done[dst]);
+        }
     }
     if (irq) {
         s->tc_raw |= 1 << c;
@@ -467,6 +472,8 @@ static void bes_dma_init(Object *obj)
                           0x1000);
     sysbus_init_mmio(sbd, &s->iomem);
     sysbus_init_irq(sbd, &s->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), s->tx_done, "tx-done",
+                             BES_DMA_REQ_LINES);
     qdev_init_gpio_in_named(DEVICE(obj), bes_dma_set_req, "dma-req",
                             BES_DMA_REQ_LINES);
 }

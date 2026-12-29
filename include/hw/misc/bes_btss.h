@@ -109,6 +109,7 @@ typedef struct BesBtssHost {
     uint8_t inquiry_mode;
     uint32_t iac;                       /* LAP inquiry scan listens on */
     uint16_t page_timeout;
+    uint16_t accept_timeout;
     uint16_t acl_len;                   /* Host Buffer Size; 0 = unstated */
     bool ssp;                           /* host supported features */
     bool sc;
@@ -137,7 +138,8 @@ typedef struct BesBtssHost {
 
 typedef enum {
     BTSS_LINK_IDLE,
-    BTSS_LINK_PAGING,                   /* Connection Request outstanding */
+    BTSS_LINK_PAGING,                   /* one or both sides are paging */
+    BTSS_LINK_REQUESTED,                /* Connection Request delivered */
     BTSS_LINK_UP,
 } BesBtssLinkState;
 
@@ -163,8 +165,8 @@ typedef struct BesBtssLink {
     bool mitm;                          /* association model protects MITM */
     bool passkey_entry;
     uint32_t numeric;
-    bool page_wait;                     /* target not page scanning yet */
-    int64_t page_deadline_ms;           /* Page_Timeout of that page */
+    int64_t page_deadline_ms[BTSS_SIDES]; /* zero if no outgoing page */
+    int64_t accept_deadline_ms;
 } BesBtssLink;
 
 struct BesBtssState {
@@ -203,6 +205,7 @@ struct BesBtssState {
     int64_t air_free_ns;                /* end of the last ACL baseband packet */
     QEMUTimer *air_timer;               /* the channel is free again */
     QEMUTimer *page_timer;              /* page waiting for a page scan */
+    QEMUTimer *peer_cmd_timer;          /* peer H4 command turnaround */
     uint8_t rbuf[BES_BTSS_RADIO_BUF];
     unsigned rlen;
 };

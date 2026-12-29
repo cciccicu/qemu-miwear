@@ -82,7 +82,8 @@
 
 #define LCDC_ISR_SPU_DONE   (1u << 18)
 #define LCDC_ISR_FRAME_DONE (3u << 21)
-#define LCDC_ISR_XFER_DONE  (1u << 27)
+#define LCDC_ISR_XFER0_DONE (1u << 31)
+#define LCDC_ISR_XFER1_DONE (1u << 27)
 
 #define DCS_SLPIN           0x10
 #define DCS_SLPOUT          0x11
@@ -111,8 +112,11 @@ struct BesLcdcState {
     uint32_t panel_y_off;       /* GRAM row of the first visible one */
     uint32_t refresh_hz;
     uint32_t frame_us;          /* QSPI transfer time of one frame */
+    bool primary_output;
+    uint64_t last_frame_ms;     /* host wall clock at last guest transfer */
     bool sleeping;
     bool display_on;
+    bool idle_mode;
     bool te_on;
     uint16_t win_x0, win_x1, win_y0, win_y1;
     uint32_t *gram;             /* panel frame memory, panel_w x panel_h */
@@ -148,6 +152,27 @@ static void bes_lcdc_update_irq(BesLcdcState *s)
 bool bes_lcdc_panel_visible(BesLcdcState *s)
 {
     return !s->sleeping && s->display_on;
+}
+
+uint8_t bes_lcdc_panel_status(BesLcdcState *s, uint8_t cmd)
+{
+    switch (cmd) {
+    case 0x0a:  /* GET_POWER_MODE: booster, idle, sleep out, normal, on */
+        return (s->sleeping ? 0 : 0x90) | (s->idle_mode ? 0x40 : 0) |
+               0x08 | (s->display_on ? 0x04 : 0);
+    case 0x0e:  /* GET_SIGNAL_MODE */
+        return s->te_on ? 0x80 : 0;
+    case 0x0f:  /* GET_DIAGNOSTIC_RESULT: register load and panel
+                 * functionality complete on exit from sleep. */
+        return s->sleeping ? 0 : 0xc0;
+    default:
+        return 0;
+    }
+}
+
+static bool bes_lcdc_get_visible(Object *obj, Error **errp)
+{
+    return bes_lcdc_panel_visible(BES_LCDC(obj));
 }
 
 /* copy a GRAM rectangle to the console, or black while the panel is dark */
@@ -227,6 +252,10 @@ static void bes_lcdc_dcs(BesLcdcState *s, uint8_t dcs, uint32_t p)
         break;
     case DCS_DISPON:
         s->display_on = true;
+        break;
+    case 0x38: /* EXIT_IDLE_MODE */
+    case 0x39: /* ENTER_IDLE_MODE */
+        s->idle_mode = dcs == 0x39;
         break;
     case DCS_TEOFF:
         s->te_on = false;
@@ -394,6 +423,7 @@ static void bes_lcdc_compose(BesLcdcState *s)
     }
     g_free(src);
     g_free(line);
+    s->last_frame_ms = g_get_real_time() / 1000;
     bes_lcdc_show(s, s->win_x0, s->win_y0, ow, oh);
     trace_bes_lcdc_frame(ow, oh, s->win_x0, s->win_y0);
 }
@@ -406,7 +436,8 @@ static void bes_lcdc_frame_done(void *opaque)
     s->frame_busy = false;
     s->regs[LCDC_FRAME_START / 4] &= ~1u;
     s->regs[LCDC_IRQ_ISR / 4] |= (done ? done : (1u << 21)) |
-                                 LCDC_ISR_XFER_DONE;
+                                 (s->primary_output ? LCDC_ISR_XFER0_DONE :
+                                                      LCDC_ISR_XFER1_DONE);
     bes_lcdc_update_irq(s);
 }
 
@@ -482,7 +513,9 @@ static void bes_lcdc_reset(DeviceState *dev)
 
     memset(s->regs, 0, sizeof(s->regs));
     s->sleeping = true;
+    s->idle_mode = false;
     s->display_on = false;
+    s->last_frame_ms = 0;
     s->te_on = false;
     s->win_x0 = 0;
     s->win_y0 = 0;
@@ -516,6 +549,9 @@ static void bes_lcdc_init(Object *obj)
                           0x1000);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
+    object_property_add_bool(obj, "panel-visible", bes_lcdc_get_visible, NULL);
+    object_property_add_uint64_ptr(obj, "last-frame-ms", &s->last_frame_ms,
+                                   OBJ_PROP_FLAG_READ);
     qdev_init_gpio_out_named(DEVICE(obj), &s->te, "te", 1);
 }
 
@@ -526,6 +562,7 @@ static const Property bes_lcdc_props[] = {
     DEFINE_PROP_UINT32("panel-y-offset", BesLcdcState, panel_y_off, 0),
     DEFINE_PROP_UINT32("refresh-hz", BesLcdcState, refresh_hz, 60),
     DEFINE_PROP_UINT32("frame-us", BesLcdcState, frame_us, 8000),
+    DEFINE_PROP_BOOL("primary-output", BesLcdcState, primary_output, false),
 };
 
 static void bes_lcdc_class_init(ObjectClass *klass, const void *data)

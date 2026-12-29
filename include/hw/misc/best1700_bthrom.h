@@ -13,6 +13,10 @@
 #define TYPE_BEST1700_BTHROM "best1700.bthrom"
 OBJECT_DECLARE_SIMPLE_TYPE(Best1700BthRomState, BEST1700_BTHROM)
 
+/* Table identifiers, not silicon metal IDs. */
+#define BEST1700_ROM_P62_4  4
+#define BEST1700_ROM_P62_3  5
+
 struct Best1700BthRomState {
     SysBusDevice parent_obj;
     MemoryRegion rom;           /* mmio 0: the ROM, at rom-base */

@@ -30,7 +30,7 @@
  * until bits [12:8] (bytes waiting) are 0 with bit 19 (read done) set;
  * each read of +0x10 returns the next byte in bits [7:0] and consumes it.
  * The bytes are one pad byte, then the response packet: data identifier,
- * two data bytes (short) or the word count (long), ECC, payload. With the
+ * two data bytes (short) or the word count (long), ECC, payload and CRC. With the
  * "panel-id" property set, DCS 0x04 returns its three ID bytes (low byte
  * first) and any other read returns zeros. Without it reads are not
  * answered and the firmware times out (q63 reads the ID once at init).
@@ -40,6 +40,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/crc-ccitt.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
@@ -95,6 +96,23 @@ static void best1700_dsi_push(Best1700DsiState *s, uint32_t v, unsigned n)
     }
 }
 
+static void panel_write(Best1700DsiState *s, uint8_t cmd, const uint8_t *p,
+                        unsigned n)
+{
+    /* ICNA331x config pages reuse DCS addresses. A write of D0:35
+     * programs a vendor register, it does not turn on tearing pulses. */
+    if (s->icna) {
+        if (cmd == 0xfe && n) {
+            s->page = p[0];
+            return;
+        }
+        if (s->page) {
+            return;
+        }
+    }
+    bes_lcdc_panel_dcs(s->panel, cmd, p, n);
+}
+
 static void best1700_dsi_send(Best1700DsiState *s)
 {
     uint32_t hdr = s->regs[DSI_TX_HDR / 4];
@@ -103,14 +121,14 @@ static void best1700_dsi_send(Best1700DsiState *s)
     if (s->panel) {
         switch (hdr & 0x3F) {
         case DT_DCS_WRITE0:
-            bes_lcdc_panel_dcs(s->panel, b1, NULL, 0);
+            panel_write(s, b1, NULL, 0);
             break;
         case DT_DCS_WRITE1:
-            bes_lcdc_panel_dcs(s->panel, b1, &b2, 1);
+            panel_write(s, b1, &b2, 1);
             break;
         case DT_DCS_LONG:
             if (s->len) {
-                bes_lcdc_panel_dcs(s->panel, s->payload[0], s->payload + 1,
+                panel_write(s, s->payload[0], s->payload + 1,
                                    s->len - 1);
             }
             break;
@@ -122,10 +140,10 @@ static void best1700_dsi_send(Best1700DsiState *s)
 static void best1700_dsi_dcs_read(Best1700DsiState *s)
 {
     uint8_t cmd = s->regs[DSI_TX_HDR / 4] >> 8;
-    unsigned n = MIN(MAX(s->max_ret, 1), sizeof(s->rx) - 5), i;
+    unsigned n = MIN(MAX(s->max_ret, 1), sizeof(s->rx) - 7), i;
     uint8_t data[sizeof(s->rx)] = { 0 };
 
-    if (!s->panel_id) {
+    if (!s->panel_id && !s->icna) {
         return;
     }
     if (cmd == 0x04) {
@@ -138,6 +156,8 @@ static void best1700_dsi_dcs_read(Best1700DsiState *s)
         data[0] = s->panel_id >> 8;
     } else if (cmd == 0xDC) {
         data[0] = s->panel_id >> 16;
+    } else if (s->icna) {
+        data[0] = bes_lcdc_panel_status(BES_LCDC(s->panel), cmd);
     } else if (cmd == 0x0A) {
         /*
          * MIPI DCS Get Power Mode (0x0A): bit 7 booster on, bit 5 partial,
@@ -155,6 +175,8 @@ static void best1700_dsi_dcs_read(Best1700DsiState *s)
         s->rx[s->rx_len++] = data[1];
         s->rx[s->rx_len++] = 0;
     } else {
+        uint16_t crc = crc_ccitt(0xffff, data, n);
+
         s->rx[s->rx_len++] = DT_RESP_LONG;
         s->rx[s->rx_len++] = n;
         s->rx[s->rx_len++] = 0;
@@ -162,6 +184,10 @@ static void best1700_dsi_dcs_read(Best1700DsiState *s)
         for (i = 0; i < n; i++) {
             s->rx[s->rx_len++] = data[i];
         }
+        /* MIPI DSI long-packet footer (little endian). The 1502X HAL
+         * also checks the total packet size before accepting the ID. */
+        s->rx[s->rx_len++] = crc;
+        s->rx[s->rx_len++] = crc >> 8;
     }
     s->rx_pos = 0;
     s->flags |= DSI_IRQ_RX_DONE;
@@ -177,7 +203,8 @@ static uint64_t best1700_dsi_read(void *opaque, hwaddr offset, unsigned size)
         v = (s->regs[DSI_IRQ / 4] & ~(DSI_IRQ_FLAGS | DSI_IRQ_RX_COUNT | 0xFF)) |
             s->flags;
         if (s->rx_pos < s->rx_len) {
-            v |= (s->rx_len - s->rx_pos) << 8 | s->rx[s->rx_pos++];
+            v |= (s->rx_len - s->rx_pos) << 8 | s->rx[s->rx_pos];
+            s->rx_pos++;
         }
         return v;
     case DSI_TX_CTRL:
@@ -247,6 +274,7 @@ static void best1700_dsi_reset(DeviceState *dev)
     s->flags = 0;
     s->len = 0;
     s->rx_len = s->rx_pos = 0;
+    s->page = 0;
     s->max_ret = 0;
 }
 
@@ -264,6 +292,7 @@ static void best1700_dsi_init(Object *obj)
 static const Property best1700_dsi_props[] = {
     DEFINE_PROP_LINK("panel", Best1700DsiState, panel, TYPE_DEVICE,
                      DeviceState *),
+    DEFINE_PROP_BOOL("icna", Best1700DsiState, icna, false),
     DEFINE_PROP_UINT32("panel-id", Best1700DsiState, panel_id, 0),
 };
 

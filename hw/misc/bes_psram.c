@@ -52,7 +52,7 @@
  * The PSRAM die answers MR1 with its vendor ID in bits[4:0] (property
  * "vendor-id"; best1503's SiP PSRAMUHS is APMemory, 0x0D).
  *
- * best1700 (property "v6", BSP hal_psram_v6.o): the MC keeps the same
+ * best1700 (version 6, BSP hal_psram_v6.o): the MC keeps the same
  * MGR engine (mode-register read = hal_psram_mc_set_cmd_mrr), and
  * REG_404 adds bits[19:16]
  * = power state (hal_psram_mc_is_sleep: 2 = sleeping). The PHY is a
@@ -163,7 +163,10 @@ static uint64_t bes_psram_phy_read(void *opaque, hwaddr offset, unsigned size)
     if ((offset >> 2) < ARRAY_SIZE(s->phy_regs)) {
         v = s->phy_regs[offset >> 2];
     }
-    if (s->v6 && offset == PHY_V6_REG_044) {
+    if (s->version == 4 && offset == 0x60) {
+        /* reg_psram_phy_v4.h: locked delay line with a half-period of 16 taps. */
+        v = (1u << 6) | 16;
+    } else if (s->version == 6 && offset == PHY_V6_REG_044) {
         v = (v & ~(0xFu << 25)) | PHY_V6_READY;
     }
     qemu_log_mask(LOG_UNIMP, "bes.psram: phy read  off=0x%03x -> 0x%0*llx\n",
@@ -184,7 +187,7 @@ static void bes_psram_phy_write(void *opaque, hwaddr offset, uint64_t value,
     }
     s->phy_regs[offset >> 2] = value;
 
-    if (offset == PHY_REG_050 && !s->v6) {
+    if (offset == PHY_REG_050 && s->version < 4) {
         /* PHY delay-line calibration: on real hardware the write kicks
          * off an automatic sweep that completes after some microseconds
          * with REG_058 bit6 set and the winning code in bits[5:1]
@@ -307,7 +310,7 @@ static void bes_psram_reset(DeviceState *dev)
 static const Property bes_psram_props[] = {
     DEFINE_PROP_UINT64("psram-ptr", BesPsramState, psram, 0),
     DEFINE_PROP_UINT32("psram-size", BesPsramState, psram_size, 0),
-    DEFINE_PROP_BOOL("v6", BesPsramState, v6, false),
+    DEFINE_PROP_UINT32("version", BesPsramState, version, 3),
     DEFINE_PROP_UINT8("vendor-id", BesPsramState, vendor_id, 0),
 };
 

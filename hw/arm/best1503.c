@@ -22,12 +22,19 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/arm/armv7m.h"
+#include "target/arm/cpu.h"
+#include "target/arm/arm-powerctl.h"
+#include "target/arm/multiprocessing.h"
 #include "hw/arm/boot.h"
 #include "hw/arm/bes_board.h"
 #include "hw/i2c/i2c.h"
+#include "hw/ssi/pl022.h"
+#include "hw/ssi/ssi.h"
+#include "hw/sensor/bes-input.h"
 #include "hw/misc/unimp.h"
 #include "hw/misc/bes_image.h"
 #include "hw/misc/bes_aoncmu.h"
+#include "hw/core/irq.h"
 #include "hw/misc/bes_flash.h"
 #include "hw/misc/bes_psram.h"
 #include "hw/misc/bes_cmu.h"
@@ -37,7 +44,7 @@
 #include "hw/misc/best1700_dsi.h"
 #include "hw/misc/bes_dma.h"
 #include "hw/misc/bes_codec.h"
-#include "hw/misc/bes_btss.h"
+#include "hw/misc/bes_btdump.h"
 #include "hw/misc/bes_gpio.h"
 #include "hw/misc/bes_psc.h"
 #include "hw/misc/vsi_vglite.h"
@@ -86,11 +93,6 @@
  *   BT_CMU 0xD0330000（SDK；固件 RX 完成写 +0x54，sub_C2315BC）
  *   邮箱指针表 0xC0004000（固件 hal_intersys 表 0x2CCDACC0/0x2CCDACC8）
  *   BT 交换内存 0xD0210000/64KB（SDK BT_EXCH_MEM；AP 实测不写） */
-#define BEST1503_BT_CMU_BASE      0xD0330000
-#define BEST1503_BT_RAM_BASE      0xC0000000
-#define BEST1503_BT_MBOX_TABLE    0xC0004000
-#define BEST1503_BT_EXCH_BASE     0xD0210000
-#define BEST1503_BT_EXCH_SIZE     0x10000
 /* GPIO v2 ×3 bank（固件 bank 表 0x2CCDAB08）+ PSC GPIO 中断块
  * （hal_psc_gpio_irq_enable/get_status：PSC 0x40085080..0x40085094），
  * 共用 GPIO_IRQn=44（hal_gpio_setup_irq sub_C22F580）。 */
@@ -295,7 +297,7 @@ static void best1503_bootvec_reset(void *opaque)
     vec[1] = g_img->entry | 1;  /* Thumb */
 }
 
-static void best1502p_sens_flash_init(MachineState *machine,
+static void best1502_sens_flash_init(MachineState *machine,
                                       MemoryRegion *sysmem)
 {
     static const hwaddr bases[] = {
@@ -326,7 +328,31 @@ static void best1502p_sens_flash_init(MachineState *machine,
     qdev_prop_set_uint32(fc, "size", BEST1502P_SENS_FLASH_SIZE);
     qdev_prop_set_uint32(fc, "jedec-id", 0xC86016);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(fc), &error_fatal);
-    memcpy(bes_flash_data(BES_FLASH(fc)), image, len);
+    if (image) {
+        uint8_t *nor = bes_flash_data(BES_FLASH(fc));
+
+        memcpy(nor, image, len);
+        /*
+         * 1502X full OTA sensor slots are delivered with an erased install
+         * word. Commit NORMAL_BOOT in the emulated NOR, as on finalizing a
+         * BES OTA (ota_common.cpp _update_magic_number). Never rewrite the
+         * input file or override a non-erased word or a signed header.
+         */
+        if (len >= 0x20 && ldl_le_p(nor) == UINT32_MAX &&
+            ldl_le_p(nor + 4) == 0x40000 &&
+            ldl_le_p(nor + len - 4) == BEST1502P_SENS_FLASH_BASE &&
+            g_str_equal(BES_MACHINE(machine)->board->chip, "best1502x")) {
+            uint32_t off = ldl_le_p(nor + 0xc) - BEST1502P_SENS_FLASH_BASE;
+
+            if (off >= len || !memchr(nor + off, 0, len - off) ||
+                !strstr((char *)nor + off, "CHIP=best1502x\n") ||
+                !strstr((char *)nor + off, "CHIP_SUBSYS=sensor_hub\n")) {
+                error_report("best1502x: invalid sensor slot: %s", path);
+                exit(1);
+            }
+            stl_le_p(nor, 0xbe57ec1c);
+        }
+    }
     sysbus_mmio_map(SYS_BUS_DEVICE(fc), 0, BEST1502P_SENS_FLASH_CTRL_BASE);
     for (i = 0; i < ARRAY_SIZE(bases); i++) {
         memory_region_init_alias(&alias[i], NULL, "best1502p.sens_flash",
@@ -336,15 +362,101 @@ static void best1502p_sens_flash_init(MachineState *machine,
     }
 }
 
+/*
+ * Controller-owned status in the shared BT SRAM (BES 1502 T1 watch ROM,
+ * bt_drv_symbol_1502_t1.h RWIP_RST_STATE_T1_ADDR). The virtual HCI peer
+ * has no CPU bootstrap code. Its stack is ready on release from reset.
+ */
+static void best1502x_btc_running(void *opaque, int line, int level)
+{
+    MemoryRegion *ram = opaque;
+    uint8_t *bt = memory_region_get_ram_ptr(ram);
+    unsigned offset = 0xc0007b70 - BES_M33_BT_RAM_BASE;
+
+    bt[offset] = level ? 2 : 0;
+    memory_region_set_dirty(ram, offset, 1);
+}
+
+/*
+ * The 1502X loads its audio NuttX image into shared PSRAM and SRAM.
+ * hal_cmu_cp_subsys_enable writes the initial vector address to CP_VTOR
+ * before releasing H_CP. Each M33 has its own NVIC and SysTick.
+ */
+typedef struct Best1502xCp {
+    ARMCPU *cpu;
+    BesCmuState *cmu;
+} Best1502xCp;
+
+static void best1502x_cp_run(void *opaque, int line, int level)
+{
+    Best1502xCp *cp = opaque;
+    uint64_t id = arm_cpu_mp_affinity(cp->cpu);
+
+    if (level && cp->cpu->power_state == PSCI_OFF) {
+        cp->cpu->init_svtor = cp->cmu->regs[0x108 / 4] & ~0x7fu;
+        arm_set_cpu_on_and_reset(id);
+    } else if (!level && cp->cpu->power_state != PSCI_OFF) {
+        arm_set_cpu_off(id);
+    }
+}
+
+static void best1502x_cp_init(MachineState *machine, DeviceState *ap,
+                              DeviceState *cmu, Clock *sysclk,
+                              Clock *refclk)
+{
+    static Best1502xCp peer;
+    static MemoryRegion bus;
+    DeviceState *cp = qdev_new(TYPE_ARMV7M);
+    DeviceState *timer = qdev_new("sp804");
+
+    object_property_add_child(OBJECT(machine), "cp", OBJECT(cp));
+    qdev_prop_set_uint32(cp, "num-irq", BEST1503_NUM_IRQ);
+    qdev_prop_set_uint8(cp, "num-prio-bits", BEST1503_NUM_PRIO_BITS);
+    qdev_prop_set_string(cp, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m33"));
+    qdev_prop_set_bit(cp, "enable-bitband", true);
+    qdev_prop_set_uint32(cp, "mpu-ns-regions", 8);
+    qdev_prop_set_uint32(cp, "mpu-s-regions", 8);
+    qdev_prop_set_bit(cp, "start-powered-off", true);
+    qdev_connect_clock_in(cp, "cpuclk", sysclk);
+    qdev_connect_clock_in(cp, "refclk", refclk);
+    memory_region_init_alias(&bus, NULL, "best1502x.cp_bus",
+                             get_system_memory(), 0, 1ull << 32);
+    object_property_set_link(OBJECT(cp), "memory", OBJECT(&bus),
+                             &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(cp), &error_fatal);
+    peer.cpu = ARMV7M(cp)->cpu;
+    peer.cmu = BES_CMU(cmu);
+    qemu_register_reset(best1503_cpu_reset, peer.cpu);
+    qdev_connect_gpio_out_named(cmu, "cp-run", 0,
+        qemu_allocate_irq(best1502x_cp_run, &peer, 0));
+
+    for (int i = 0; i < 16; i++) {
+        DeviceState *target = i < 8 ? ap : cp;
+        int irq = ((i & 4) ? 36 : 48) + (i & 3);
+
+        qdev_connect_gpio_out_named(cmu, "cp-ipc", i,
+                                    qdev_get_gpio_in(target, irq));
+    }
+    /* MCU_TIMER2 shares IRQ 62 between its two counters. */
+    qdev_prop_set_uint32(timer, "freq0", BEST1503_SLOW_TIMER_FRQ);
+    qdev_prop_set_uint32(timer, "freq1", BEST1503_SLOW_TIMER_FRQ);
+    qdev_prop_set_bit(timer, "count-zero", true);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(timer), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(timer), 0, 0x40004000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(timer), 0, qdev_get_gpio_in(cp, 62));
+}
+
 static void best1503_init(MachineState *machine, BesImage *img,
                           const BesBoard *board)
 {
     BesMachineState *bms = BES_MACHINE(machine);
     MemoryRegion *sysmem = get_system_memory();
     I2CBus *i2c_bus[7];
+    bool is_1502x = g_str_equal(board->chip, "best1502x");
+    bool is_1502 = is_1502x || g_str_equal(board->chip, "best1502p");
     static MemoryRegion flash, flash_cached, flash_nc, flash_xnc, sram, ramx;
     static MemoryRegion psram, psram_nc, psramx;
-    Clock *sysclk;
+    Clock *sysclk, *refclk;
     DeviceState *armv7m, *gpio, *fc1 = NULL, *pmu = NULL, *charger = NULL;
 
     /* firmware layout: parsed by the machine (single source of truth) */
@@ -352,6 +464,13 @@ static void best1503_init(MachineState *machine, BesImage *img,
 
     sysclk = clock_new(OBJECT(machine), "SYSCLK");
     clock_set_hz(sysclk, BEST1503_SYSCLK_FRQ);
+    /*
+     * CLKSOURCE=0 selects the slow reference (N67 registers 16000 Hz),
+     * independent of the CPU PLL and the AON free-running counter.
+     * Feeding SYSCLK to both inputs can starve thread mode.
+     */
+    refclk = clock_new(OBJECT(machine), "REFCLK");
+    clock_set_hz(refclk, BEST1503_SLOW_TIMER_FRQ);
 
     /* ---- CPU + NVIC + SysTick ---- */
     armv7m = qdev_new(TYPE_ARMV7M);
@@ -364,13 +483,8 @@ static void best1503_init(MachineState *machine, BesImage *img,
      * 固件/Canopus 会读 MPU_TYPE.DREGION 校验。 */
     qdev_prop_set_uint32(armv7m, "mpu-ns-regions", 8);
     qdev_prop_set_uint32(armv7m, "mpu-s-regions", 8);
-    if (g_str_equal(board->chip, "best1502p")) {
-        /* mpu_setup (sub_C966A8C) asserts MPU_TYPE.DREGION == 8 */
-        qdev_prop_set_uint32(armv7m, "mpu-ns-regions", 8);
-        qdev_prop_set_uint32(armv7m, "mpu-s-regions", 8);
-    }
     qdev_connect_clock_in(armv7m, "cpuclk", sysclk);
-    qdev_connect_clock_in(armv7m, "refclk", sysclk);
+    qdev_connect_clock_in(armv7m, "refclk", refclk);
     object_property_set_link(OBJECT(armv7m), "memory",
                              OBJECT(sysmem), &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(armv7m), &error_fatal);
@@ -443,8 +557,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
     }
 
     /* ---- SRAM：SDK 确认物理总量 1.4MB（不依赖固件布局计算） ---- */
-    uint32_t sram_size = g_str_equal(board->chip, "best1502p") ? BEST1502P_SRAM_SIZE
-                                                              : BEST1503_SRAM_SIZE;
+    uint32_t sram_size = is_1502 ? BEST1502P_SRAM_SIZE : BEST1503_SRAM_SIZE;
 
     memory_region_init_ram(&sram, NULL, "best1503.sram", sram_size,
                            &error_fatal);
@@ -460,13 +573,18 @@ static void best1503_init(MachineState *machine, BesImage *img,
      * 流程）。缺了它，BootInit（sub_C0C0B48）里 early DSI init 的
      * TR_INFO -> NuttX syslog -> circbuf UDIV(tail % size, size=0) 会在
      * SCB_CCR.DIV_0_TRP（sub_C0C09CC 置位）下直接 HardFault。 */
-    {
-        uint32_t cached_start = g_img->cached_base - g_img->ota_code_offset;
-        memcpy(memory_region_get_ram_ptr(&sram) +
-               (g_img->data_start - BEST1503_SRAM_BASE),
-               bes_flash_data(BES_FLASH(fc)) +
-               (g_img->data_lma - cached_start),
-               g_img->data_end - g_img->data_start);
+    if (img->data_end != img->data_start) {
+        uint32_t dst = img->data_start - BEST1503_SRAM_BASE;
+        uint32_t src = img->data_lma - img->flash_base;
+        uint32_t len = img->data_end - img->data_start;
+
+        if (dst >= sram_size || len > sram_size - dst ||
+            src >= img->flash_size || len > img->flash_size - src) {
+            error_report("%s: .data outside SRAM or flash", board->chip);
+            exit(1);
+        }
+        memcpy(memory_region_get_ram_ptr(&sram) + dst,
+               bes_flash_data(BES_FLASH(fc)) + src, len);
     }
 
     /* ---- PSRAM：cached 窗口 + NC 别名（固件 sub_C0C0AC8 段复制证实） ---- */
@@ -494,10 +612,10 @@ static void best1503_init(MachineState *machine, BesImage *img,
     static MemoryRegion bt_ram, bt_exch;
     memory_region_init_ram(&bt_ram, NULL, "best1503.bt_ram", 0x10000,
                            &error_fatal);
-    memory_region_add_subregion(sysmem, BEST1503_BT_RAM_BASE, &bt_ram);
+    memory_region_add_subregion(sysmem, BES_M33_BT_RAM_BASE, &bt_ram);
     memory_region_init_ram(&bt_exch, NULL, "best1503.bt_exch",
-                           BEST1503_BT_EXCH_SIZE, &error_fatal);
-    memory_region_add_subregion(sysmem, BEST1503_BT_EXCH_BASE, &bt_exch);
+                           BES_M33_BT_EXCH_SIZE, &error_fatal);
+    memory_region_add_subregion(sysmem, BES_M33_BT_EXCH_BASE, &bt_exch);
 
     /* ---- flash1：板上的 SPI NAND（resource romfs + yaffs /data）；
      * 后端 -M nand-image=<file>（每页 page+oob 字节，页序排列），缺省
@@ -519,8 +637,8 @@ static void best1503_init(MachineState *machine, BesImage *img,
         sysbus_mmio_map(SYS_BUS_DEVICE(fc1), 1, BEST1503_FLASH1_NC_BASE);
     }
 
-    if (g_str_equal(board->chip, "best1502p")) {
-        best1502p_sens_flash_init(machine, sysmem);
+    if (is_1502) {
+        best1502_sens_flash_init(machine, sysmem);
     }
 
     /* ---- 伪 boot 向量表 @0x0（模拟 boot ROM 跳转，不碰固件） ---- */
@@ -610,6 +728,10 @@ static void best1503_init(MachineState *machine, BesImage *img,
         DeviceState *aoncmu = qdev_new(TYPE_BES_AONCMU);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(aoncmu), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(aoncmu), 0, BEST1503_AON_CMU_BASE);
+        if (is_1502x) {
+            qdev_connect_gpio_out_named(aoncmu, "btc-running", 0,
+                qemu_allocate_irq(best1502x_btc_running, &bt_ram, 0));
+        }
     }
 
     /* PSC @0x40085000：优先级低于 bes_gpio 的 PSC GPIO 中断子块 */
@@ -634,21 +756,22 @@ static void best1503_init(MachineState *machine, BesImage *img,
 
             qdev_prop_set_uint32(pmu, prop, board->gpadc_mv[i]);
         }
-        if (g_str_equal(board->chip, "best1502p")) {
-            /* AP 启动 sub_C0C1E40：pmu_read(0x3000) >> 4 须为 0xC0D */
-            qdev_prop_set_uint32(pmu, "chip-id", 0xC0D0);
+        if (is_1502) {
+            /* ISPI 3, register 0, bits 15:4. 1502X (o65 0x0c081dac)
+             * uses the 0x152 PMU, 1502P (p65 0x0c0c1e40) the 0xc0d. */
+            qdev_prop_set_uint32(pmu, "chip-id", is_1502x ? 0x1520 : 0xc0d0);
             qdev_prop_set_bit(pmu, "pwrkey-irq", true);
         }
         sysbus_realize_and_unref(SYS_BUS_DEVICE(pmu), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(pmu), 0, 0x40009000);
         sysbus_connect_irq(SYS_BUS_DEVICE(pmu), 0,
                            qdev_get_gpio_in(armv7m, BEST1503_PMU_IRQ));
-        if (!g_str_equal(board->chip, "best1502p")) {
+        if (!is_1502) {
             qdev_connect_gpio_out_named(pmu, "charger-irq", 0,
                                         qdev_get_gpio_in(armv7m,
                                                     BEST1503_CHARGER_IRQ));
         }
-        if (g_str_equal(board->chip, "best1502p")) {
+        if (is_1502) {
             static MemoryRegion pwrkey;
 
             memory_region_init_io(&pwrkey, OBJECT(pmu), &best1502p_pwrkey_ops,
@@ -703,11 +826,16 @@ static void best1503_init(MachineState *machine, BesImage *img,
         sysbus_connect_irq(SYS_BUS_DEVICE(gpio), 0,
                            qdev_get_gpio_in(armv7m, BEST1503_GPIO_IRQ));
 
+        if (board->id_gpio) {
+            qemu_irq_raise(qdev_get_gpio_in(gpio, board->id_gpio));
+        }
+
         /* 面板尺寸与 TE 脚来自板级 profile */
         qdev_prop_set_uint32(lcdc, "panel-width", board->panel_width);
         qdev_prop_set_uint32(lcdc, "panel-height", board->panel_height);
         qdev_prop_set_uint32(lcdc, "panel-x-offset", board->panel_x_offset);
         qdev_prop_set_uint32(lcdc, "panel-y-offset", board->panel_y_offset);
+        object_property_add_child(OBJECT(machine), "lcdc", OBJECT(lcdc));
         sysbus_realize_and_unref(SYS_BUS_DEVICE(lcdc), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(lcdc), 0, BEST1503_LCDC_BASE);
         sysbus_connect_irq(SYS_BUS_DEVICE(lcdc), 0,
@@ -729,70 +857,30 @@ static void best1503_init(MachineState *machine, BesImage *img,
                                qdev_get_gpio_in(armv7m, BEST1502P_DSI_IRQ));
         }
 
-        /* 板上的触摸控制器：报点坐标系 = 面板尺寸，中断脚接 GPIO */
-        if (board->touch.type) {
-            I2CSlave *tp = i2c_slave_new(board->touch.type,
-                                         board->touch.addr);
+        bes_board_panel_devices(board, i2c_bus, gpio, lcdc, BES_GPIO_PINS,
+                                NULL, 0);
+        if (board->imu.type) {
+            DeviceState *spi = qdev_new(TYPE_PL022);
+            DeviceState *imu = qdev_new(board->imu.type);
 
-            qdev_prop_set_uint32(DEVICE(tp), "width", board->panel_width);
-            qdev_prop_set_uint32(DEVICE(tp), "height", board->panel_height);
-            if (object_property_find(OBJECT(tp), "part-no") && board->touch.part_no) {
-                qdev_prop_set_uint32(DEVICE(tp), "part-no", board->touch.part_no);
-            }
-            if (object_property_find(OBJECT(tp), "hw-id") && board->touch.part_no) {
-                qdev_prop_set_uint32(DEVICE(tp), "hw-id", board->touch.part_no);
-            }
-            if (object_property_find(OBJECT(tp), "reg-version") &&
-                board->touch.fw_version) {
-                qdev_prop_set_uint32(DEVICE(tp), "reg-version",
-                                     board->touch.fw_version);
-            }
-            if (object_property_find(OBJECT(tp), "fw-version") &&
-                board->touch.fw_version) {
-                qdev_prop_set_uint32(DEVICE(tp), "fw-version",
-                                     board->touch.fw_version);
-            }
-            if (object_property_find(OBJECT(tp), "hyn92xx")) {
-                qdev_prop_set_bit(DEVICE(tp), "hyn92xx", board->touch.hyn92xx);
-            }
-            if (object_property_find(OBJECT(tp), "lcdc")) {
-                object_property_set_link(OBJECT(tp), "lcdc", OBJECT(lcdc),
-                                         &error_fatal);
-            }
-            i2c_slave_realize_and_unref(tp, i2c_bus[board->touch.bus],
-                                        &error_fatal);
-            qdev_connect_gpio_out_named(DEVICE(tp), "irq", 0,
-                                        qdev_get_gpio_in(gpio,
-                                                    board->touch.irq_gpio));
-            if (board->touch.reset_gpio >= 0) {
-                qdev_connect_gpio_out(gpio, board->touch.reset_gpio,
-                                      qdev_get_gpio_in_named(DEVICE(tp), "reset", 0));
-            }
+            /* AP SPI0, eight-bit words. The HAL uses GPIO chip select.
+             * BMI220 (0x26) uses the BMI270 (0x24) motion/FIFO register
+             * interface, including the 8192-byte INIT_DATA sequence. */
+            qdev_prop_set_bit(spi, "bes-ssp", true);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(spi), &error_fatal);
+            sysbus_mmio_map(SYS_BUS_DEVICE(spi), 0, 0x40007000);
+            qdev_prop_set_uint8(imu, "chip-id", board->imu.chip_id);
+            ssi_realize_and_unref(imu, PL022(spi)->ssi, &error_fatal);
+            qdev_connect_gpio_out(gpio, board->imu.cs_gpio,
+                                  qdev_get_gpio_in_named(imu, SSI_GPIO_CS, 0));
+            qdev_connect_gpio_out(imu, 0,
+                                  qdev_get_gpio_in(gpio, board->imu.irq_gpio));
+            bes_motion_init(machine, OBJECT(imu));
         }
-
         if (board->charger.type) {
             charger = DEVICE(i2c_slave_create_simple(i2c_bus[board->charger.bus],
                                                      board->charger.type,
                                                      board->charger.addr));
-        }
-        if (board->light.type) {
-            I2CSlave *als = i2c_slave_new(board->light.type, board->light.addr);
-
-            i2c_slave_realize_and_unref(als, i2c_bus[board->light.bus], &error_fatal);
-        }
-
-        /* 板上的 NFC 控制器：数据就绪脚入、VEN 脚出 */
-        if (board->nfc.type) {
-            I2CSlave *nfc = i2c_slave_new(board->nfc.type, board->nfc.addr);
-
-            i2c_slave_realize_and_unref(nfc, i2c_bus[board->nfc.bus],
-                                        &error_fatal);
-            qdev_connect_gpio_out_named(DEVICE(nfc), "data-ready", 0,
-                                        qdev_get_gpio_in(gpio,
-                                                    board->nfc.irq_gpio));
-            qdev_connect_gpio_out(gpio, board->nfc_ven_gpio,
-                                  qdev_get_gpio_in_named(DEVICE(nfc), "ven",
-                                                         0));
         }
 
         /* 板上的按键：宿主按键 → GPIO 输入 */
@@ -801,7 +889,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
              n++) {
             qemu_irq in;
 
-            if (g_str_equal(board->chip, "best1502p") &&
+            if (is_1502 &&
                 (board->keys[n].gpio == BEST1502P_PWRKEY_PIN ||
                  board->keys[n].gpio == BEST1502P_PWRKEY_PIN_Q65)) {
                 in = qdev_get_gpio_in_named(pmu, "pwrkey", 0);
@@ -833,10 +921,16 @@ static void best1503_init(MachineState *machine, BesImage *img,
     /* 2D GPU */
     {
         DeviceState *gpu = qdev_new(TYPE_VSI_VGLITE);
+        qdev_prop_set_bit(gpu, "shared-clut", board->vglite_shared_clut);
 
         object_property_set_link(OBJECT(gpu), "downstream", OBJECT(sysmem),
                                  &error_fatal);
-        if (g_str_equal(board->chip, "best1502p")) {
+        if (is_1502x) {
+            /* GC265 on 1502X: VGLite driver reports REV 2000 CID 413 ECO 1. */
+            qdev_prop_set_uint32(gpu, "chip-rev", 0x2000);
+            qdev_prop_set_uint32(gpu, "chip-cid", 0x413);
+            qdev_prop_set_uint32(gpu, "eco-id", 1);
+        } else if (is_1502) {
             /* p65 的 VGLite 按纹素编程坐标（vsi_vglite.c） */
             qdev_prop_set_bit(gpu, "unnormalized", true);
         }
@@ -870,7 +964,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
         if (fc1) {
             sysbus_connect_irq(SYS_BUS_DEVICE(fc1), 0,
                                qdev_get_gpio_in_named(dma[1], "dma-req",
-                                    g_str_equal(board->chip, "best1502p") ?
+                                    is_1502 && !is_1502x ?
                                     BEST1502P_FLASH1_DMA_REQ :
                                     BEST1503_FLASH1_DMA_REQ));
         }
@@ -883,6 +977,14 @@ static void best1503_init(MachineState *machine, BesImage *img,
             qdev_connect_gpio_out_named(codec, "dma-rx-req", 0,
                                         qdev_get_gpio_in_named(dma[0], "dma-req",
                                             BEST1503_CODEC_RX_DMA_REQ));
+        }
+        if (is_1502x) {
+            DeviceState *dump = qdev_new(TYPE_BES_BTDUMP);
+
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(dump), &error_fatal);
+            sysbus_mmio_map(SYS_BUS_DEVICE(dump), 0, 0x40150000);
+            qdev_connect_gpio_out_named(dump, "dma-req", 0,
+                qdev_get_gpio_in_named(dma[0], "dma-req", 12));
         }
     }
 
@@ -902,46 +1004,13 @@ static void best1503_init(MachineState *machine, BesImage *img,
     /* MCU_CMU @0x40000000（覆盖 unimp 窗口） */
     {
         DeviceState *cmu = qdev_new(TYPE_BES_CMU);
-        int i;
 
         sysbus_realize_and_unref(SYS_BUS_DEVICE(cmu), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(cmu), 0, BEST1503_CMU_BASE);
-        /* intersys IPC（虚拟 BT 核）：tx0/tx1/rx0/rx1 → NVIC 32/33/34/35
-         * IRQ 号依据固件 hal_intersys 注册表（0x2CCDACC8 字节表
-         * 0x20/0x21/0x22/0x23，handler hal_intersys_tx/rx_irq_handler）。 */
-        for (i = 0; i < 4; i++) {
-            qdev_connect_gpio_out_named(cmu, "intersys-irq", i,
-                                        qdev_get_gpio_in(armv7m, 32 + i));
+        if (is_1502x) {
+            best1502x_cp_init(machine, armv7m, cmu, sysclk, refclk);
         }
-
-        /* BT 子系统：CMU ISIRQ 邮箱的对端 */
-        DeviceState *btss = qdev_new(TYPE_BES_BTSS);
-
-        object_property_set_link(OBJECT(btss), "downstream", OBJECT(sysmem),
-                                 &error_fatal);
-        qdev_prop_set_uint32(btss, "shared-table", BEST1503_BT_MBOX_TABLE);
-        qdev_prop_set_uint32(btss, "exch-base", BEST1503_BT_EXCH_BASE);
-        qdev_prop_set_uint32(btss, "exch-size", BEST1503_BT_EXCH_SIZE);
-        if (g_str_equal(board->chip, "best1502p")) {
-            /* best1502p (p65, q65) hal_intersys: word [8 * ch] holds descriptor directly */
-            qdev_prop_set_bit(btss, "rx-head-direct", true);
-            /* channel 0 carries HCI; channel 1 carries 8-byte control messages */
-            qdev_prop_set_int32(btss, "hci-channel", 0);
-            /* 回复时序（见 bes_btss.c 头注释）：btdrv 发完配置命令即关邮箱，
-             * 回复须远早于此；HCI_Reset 则像真控制器一样要一段时间 */
-            qdev_prop_set_uint32(btss, "latency-us", 0);
-            qdev_prop_set_uint32(btss, "reset-latency-us", 100000);
-        }
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(btss), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(btss), 0, BEST1503_BT_CMU_BASE);
-        for (i = 0; i < 2; i++) {
-            qdev_connect_gpio_out_named(cmu, "bt-doorbell", i,
-                qdev_get_gpio_in_named(btss, "doorbell", i));
-            qdev_connect_gpio_out_named(btss, "ind-ack", i,
-                qdev_get_gpio_in_named(cmu, "bt-ind-ack", i));
-            qdev_connect_gpio_out_named(btss, "bt2mcu", i,
-                qdev_get_gpio_in_named(cmu, "bt2mcu", i));
-        }
+        bes_m33_btss(machine, armv7m, cmu, sysmem, is_1502);
     }
 }
 
@@ -955,6 +1024,12 @@ static const BesSoc best1503_soc = {
  * plat_addr_map_best1502p.h keeps the best1503 peripheral map and adds
  * RAM7..9, a sensor subsystem and more IRQ lines (USER_IRQn_QTY 94).
  */
+/* 1502X shares the M33 SRAM, sensor flash and DSI layout of 1502P. */
+static const BesSoc best1502x_soc = {
+    .chip = "best1502x",
+    .init = best1503_init,
+};
+
 static const BesSoc best1502p_soc = {
     .chip = "best1502p",
     .init = best1503_init,
@@ -964,6 +1039,7 @@ static void best1503_register(void)
 {
     bes_soc_register(&best1503_soc);
     bes_soc_register(&best1502p_soc);
+    bes_soc_register(&best1502x_soc);
 }
 
 type_init(best1503_register)

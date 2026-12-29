@@ -18,4 +18,6 @@ void bes_lcdc_panel_dcs(DeviceState *lcdc, uint8_t dcs, const uint8_t *param,
 /* true while the panel is out of sleep and displaying */
 bool bes_lcdc_panel_visible(BesLcdcState *s);
 
+uint8_t bes_lcdc_panel_status(BesLcdcState *s, uint8_t cmd);
+
 #endif

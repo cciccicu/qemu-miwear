@@ -41,6 +41,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "hw/core/irq.h"
 #include "qapi/error.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/bes_aoncmu.h"
@@ -72,6 +73,8 @@ static const BesSetClrPair aoncmu_setclr[] = {
 #define AONCMU_OFF_MEMSC_STATUS 0x34
 #define AONCMU_OFF_GBL_RESET_PULSE 0xC4
 #define AONCMU_OFF_GBL_RESET_SET 0xC8
+#define AONCMU_OFF_GBL_RESET_CLR 0xCC
+#define AONCMU_BTCPU_RESET       BIT(6)
 #define AONCMU_GLOBAL_RESETN    (1 << 7)    /* reg_aoncmu_best1502p.h */
 #define AONCMU_OFF_MCU_VTOR     0x78
 #define AONCMU_MCU_VTOR_MASK    0xFFFFFF80
@@ -160,6 +163,16 @@ static void bes_aoncmu_write(void *opaque, hwaddr offset, uint64_t value,
     if (offset == AONCMU_OFF_CHIP_ID || offset == AONCMU_OFF_MEMSC_STATUS) {
         return;   /* read-only */
     }
+    if (value & AONCMU_BTCPU_RESET) {
+        if (offset == AONCMU_OFF_GBL_RESET_SET ||
+            offset == AONCMU_OFF_GBL_RESET_PULSE) {
+            qemu_irq_lower(s->btc_running);
+        }
+        if (offset == AONCMU_OFF_GBL_RESET_CLR ||
+            offset == AONCMU_OFF_GBL_RESET_PULSE) {
+            qemu_irq_raise(s->btc_running);
+        }
+    }
     if (offset == AONCMU_OFF_RESET_PULSE ||
         offset == AONCMU_OFF_GBL_RESET_PULSE) {
         return;   /* pulse: consume, no state */
@@ -207,6 +220,7 @@ static void bes_aoncmu_reset(DeviceState *dev)
     int i;
 
     memset(s->regs, 0, sizeof(s->regs));
+    qemu_irq_lower(s->btc_running);
     memset(s->setclr_state, 0, sizeof(s->setclr_state));
     s->regs[0x38 >> 2] = bootmode;
     s->regs[0xF8 >> 2] = sw_info;
@@ -224,6 +238,7 @@ static void bes_aoncmu_realize(DeviceState *dev, Error **errp)
 {
     BesAoncmuState *s = BES_AONCMU(dev);
 
+    qdev_init_gpio_out_named(dev, &s->btc_running, "btc-running", 1);
     memory_region_init_io(&s->iomem, OBJECT(dev), &bes_aoncmu_ops, s,
                           "bes.aoncmu", 0x200);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);

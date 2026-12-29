@@ -18,6 +18,7 @@
 #include "hw/core/sysbus.h"
 #include "chardev/char-fe.h"
 #include "qom/object.h"
+#include "qemu/timer.h"
 
 #define TYPE_PL011 "pl011"
 OBJECT_DECLARE_SIMPLE_TYPE(PL011State, PL011)
@@ -50,6 +51,7 @@ struct PL011State {
     CharFrontend chr;
     qemu_irq irq[6];
     qemu_irq dma_rx;    /* RX DMA request (UARTRXDMASREQ), optional */
+    QEMUTimer rx_idle;
     Clock *clk;
     bool migrate_clk;
     bool logged_disabled_uart;

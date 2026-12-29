@@ -508,7 +508,7 @@ static void hci_fill_return(BesBtssState *s, int side, uint16_t opcode,
         memcpy(rp + 1, h->name, 248);
         break;
     case 0x0C15:                    /* Read Connection Accept Timeout */
-        stw_le_p(rp + 1, 0x1F40);
+        stw_le_p(rp + 1, h->accept_timeout);
         break;
     case 0x0C17:                    /* Read Page Timeout */
         stw_le_p(rp + 1, h->page_timeout);
@@ -819,10 +819,16 @@ static void bes_btss_realize(DeviceState *dev, Error **errp)
     btss_link_realize(s, errp);
 }
 
+static bool bes_btss_page_scan(Object *obj, Error **errp)
+{
+    return (BES_BTSS(obj)->host[BTSS_BAND].scan_enable & 0x02) != 0;
+}
+
 static void bes_btss_init(Object *obj)
 {
     BesBtssState *s = BES_BTSS(obj);
 
+    object_property_add_bool(obj, "page-scan", bes_btss_page_scan, NULL);
     memory_region_init_io(&s->btcmu, obj, &btss_btcmu_ops, s, "bes.bt-cmu",
                           0x400);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->btcmu);

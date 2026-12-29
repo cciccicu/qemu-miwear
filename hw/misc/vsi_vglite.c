@@ -759,6 +759,7 @@ typedef struct {
     bool premul;
     bool perspective;
     bool unnormalized;          /* u, v already in texels */
+    bool index_lsb_first;
     int border[4];
     float c[3], dx[3], dy[3];
     const uint32_t *clut;
@@ -841,11 +842,12 @@ static bool vgl_sampler_open(VsiVgliteState *s, VglSampler *sm, bool paint,
         sm->unnormalized = s->unnormalized;
     }
     if (sm->fmt.index) {
-        unsigned base = sm->fmt.bits == 8 ? ST_CLUT256 :
+        unsigned base = (s->shared_clut || sm->fmt.bits == 8) ? ST_CLUT256 :
                         sm->fmt.bits == 4 ? ST_CLUT16 :
                         sm->fmt.bits == 2 ? ST_CLUT4 : ST_CLUT2;
 
         sm->clut = &s->state[base];
+        sm->index_lsb_first = s->shared_clut;
     }
     if (!sm->w || !sm->h) {
         return false;
@@ -1000,8 +1002,10 @@ static void vgl_texel(VglSampler *sm, int i, int j, int c[4])
         uint8_t byte = 0;
 
         vgl_mem_read(&sm->mem, (uint64_t)j * sm->stride + bit / 8, &byte, 1);
-        /* first pixel in the most significant bits */
-        raw = (byte >> (8 - f->bits - bit % 8)) & ((1u << f->bits) - 1);
+        /* The shared palette engine packs the first index in the low bits. */
+        unsigned shift = f->index && sm->index_lsb_first
+                         ? bit % 8 : 8 - f->bits - bit % 8;
+        raw = (byte >> shift) & ((1u << f->bits) - 1);
     } else {
         raw = vgl_mem_pixel(&sm->mem,
                             (uint64_t)j * sm->stride + (uint64_t)i * f->bytes,
@@ -3067,6 +3071,7 @@ static const Property vgl_props[] = {
     DEFINE_PROP_UINT32("chip-date", VsiVgliteState, chip_date, 0),
     DEFINE_PROP_UINT32("eco-id", VsiVgliteState, eco_id, 0),
     DEFINE_PROP_BOOL("unnormalized", VsiVgliteState, unnormalized, false),
+    DEFINE_PROP_BOOL("shared-clut", VsiVgliteState, shared_clut, false),
     DEFINE_PROP_UINT32("render-threads", VsiVgliteState, render_threads, 0),
     DEFINE_PROP_BOOL("timing", VsiVgliteState, timing, false),
     DEFINE_PROP_UINT32("gpu-mhz", VsiVgliteState, gpu_mhz, 208),

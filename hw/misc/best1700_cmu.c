@@ -85,6 +85,10 @@
  *    0xB4, and bit 1 of 0x1A4 holds the core; the first release after a
  *    hold raises "cpu-run", a new hold lowers it.
  *
+ *  - BTHC0: hal_cmu_bth_reset_set holds bit 9 in GBL_RESET_SET.
+ *    hal_cmu_bth_start_cpu writes the reset vector at 0xB8, then
+ *    releases that bit via GBL_RESET_CLR. Bit 8 only powers the bus.
+ *
  * Everything else is plain storage; accesses are logged with -d unimp.
  *
  * This code is licensed under the GPL version 2 or later.
@@ -120,6 +124,8 @@ struct Best1700CmuInfo {
     hwaddr lp_req;              /* 0: no bus low-power handshake */
     hwaddr lp_ack;
     hwaddr ipc_set;             /* 0: no inter-core interrupt pair */
+    uint32_t bth_reset;
+    uint32_t sens_reset;
     hwaddr hold;                /* 0: no second core to start */
     uint32_t hold_bit;
     hwaddr isys_set;            /* 0: no intersys mailbox */
@@ -132,6 +138,7 @@ struct Best1700CmuInfo {
     hwaddr bt_clr;
     hwaddr tz_set;              /* 0: no TrustZone trigger */
     hwaddr tz_clr;
+    uint32_t clk_switch_mask;
     hwaddr clk_status_reg;      /* 0: none; MCU_CMU+0x8C bit 5 req -> bit 7 ready */
 };
 
@@ -176,6 +183,25 @@ static const Best1700CmuInfo cmu_info = {
     .tz_set = 0x1E4,
     .tz_clr = 0x1E8,
     .clk_status_reg = 0x08C,
+    .clk_switch_mask = 1u << 5,
+};
+
+/* The 1600 LPU uses WAKEUP_CLK_CFG[13:12] for auto-switching to
+ * PLL / 26 MHz and [15:14] for the corresponding oscillator status. */
+static const Best1700CmuInfo sys1600_info = {
+    .name = TYPE_BEST1600_CMU,
+    .pairs = cmu_pairs,
+    .num_pairs = ARRAY_SIZE(cmu_pairs),
+    .pulses = cmu_pulses,
+    .num_pulses = ARRAY_SIZE(cmu_pulses),
+    .memsc = 0xc0,
+    .num_memsc = 8,
+    .memsc_avail = 0xe0,
+    .pll_set = 0xe4,
+    .tz_set = 0x98,
+    .tz_clr = 0x9c,
+    .clk_status_reg = 0x8c,
+    .clk_switch_mask = 3u << 12,
 };
 
 static const Best1700CmuPair aoncmu_pairs[] = {
@@ -198,8 +224,34 @@ static const Best1700CmuInfo aoncmu_info = {
     .memsc_avail = 0x140,
     .timer = 0x50,
     .timer_hz = 16000,
+    .bth_reset = BIT(9),
     .hold = 0x1A4,
     .hold_bit = 1u << 1,
+};
+
+static const Best1700CmuInfo aon1600_info = {
+    .name = TYPE_BEST1600_AONCMU,
+    .pairs = aoncmu_pairs,
+    .num_pairs = ARRAY_SIZE(aoncmu_pairs),
+    .pulses = aoncmu_pulses,
+    .num_pulses = ARRAY_SIZE(aoncmu_pulses),
+    .memsc = 0x100,
+    .num_memsc = 16,
+    .memsc_avail = 0x140,
+    .timer = 0x50,
+    .timer_hz = 16384,
+    .bth_reset = BIT(8),
+    .sens_reset = BIT(5),
+};
+
+static const Best1700CmuInfo sub1600_info = {
+    .name = TYPE_BEST1600_SUBCMU,
+    .pairs = cmu_pairs,
+    .num_pairs = ARRAY_SIZE(cmu_pairs),
+    .pulses = cmu_pulses,
+    .num_pulses = ARRAY_SIZE(cmu_pulses),
+    .clk_status_reg = 0x8c,
+    .clk_switch_mask = 3u << 12,
 };
 
 /* BTH_CMU @0x50000000: only the intersys half is modelled */
@@ -382,6 +434,17 @@ static void tz_update(Best1700CmuState *s)
     }
 }
 
+/* DATA0 shares the latch with DATA2/DATA3 used by the secure world. */
+static void best1600_dsp_rx(void *opaque, int channel, int level)
+{
+    Best1700CmuState *s = opaque;
+
+    if (level) {
+        s->tz_word |= BIT(4 + channel);
+        tz_update(s);
+    }
+}
+
 static void cmu_update_ipc(Best1700CmuState *s, uint32_t word)
 {
     int i;
@@ -445,9 +508,7 @@ static uint64_t best1700_cmu_read(void *opaque, hwaddr offset, unsigned size)
         /* MCU_CMU+0x8C: TEE sets bit 5 (0x20); TEE/AP/CP poll (val & 0xA0) == 0x20
          * before entering WFI/sleep, so acknowledge bit 5 with ready bit 7. */
         v = s->regs[offset / 4];
-        if (v & (1u << 5)) {
-            v |= (1u << 7);
-        }
+        v |= (v & info->clk_switch_mask) << 2;
     } else {
         v = s->regs[offset / 4];
     }
@@ -466,6 +527,7 @@ static void best1700_cmu_write(void *opaque, hwaddr offset, uint64_t value,
     bool is_set;
     int pair;
 
+    trace_bes_cmu_write(info->name, offset, value);
     qemu_log_mask(LOG_UNIMP, "%s: write off=0x%03x = 0x%08x\n",
                   info->name, (unsigned)offset, (unsigned)value);
 
@@ -520,6 +582,14 @@ static void best1700_cmu_write(void *opaque, hwaddr offset, uint64_t value,
         } else {
             s->pair_state[pair] &= ~value;
         }
+        if (info->pairs[pair].set == 0x0c8) {
+            if (value & info->bth_reset) {
+                qemu_set_irq(s->bth_run, !is_set);
+            }
+            if (value & info->sens_reset) {
+                qemu_set_irq(s->sens_run, !is_set);
+            }
+        }
         if (info->ipc_set && info->pairs[pair].set == info->ipc_set) {
             cmu_update_ipc(s, s->pair_state[pair]);
         }
@@ -529,6 +599,7 @@ static void best1700_cmu_write(void *opaque, hwaddr offset, uint64_t value,
             s->cpu_held = true;
             qemu_set_irq(s->cpu_run, 0);
         } else if (s->cpu_held) {
+            s->cpu_held = false;
             qemu_set_irq(s->cpu_run, 1);
         }
     } else if (info->timer_load && offset == info->timer_load_ctrl &&
@@ -582,11 +653,20 @@ static void best1700_cmu_realize(DeviceState *dev, Error **errp)
     if (cmu_info_of(s)->hold) {
         qdev_init_gpio_out_named(dev, &s->cpu_run, "cpu-run", 1);
     }
+    if (cmu_info_of(s)->sens_reset) {
+        qdev_init_gpio_out_named(dev, &s->sens_run, "sens-run", 1);
+    }
+    if (cmu_info_of(s)->bth_reset) {
+        qdev_init_gpio_out_named(dev, &s->bth_run, "bth-run", 1);
+    }
     if (cmu_info_of(s)->isys_set) {
         qdev_init_gpio_out_named(dev, s->isys_rx, "intersys-rx",
                                  BEST1700_ISYS_GROUPS);
         qdev_init_gpio_out_named(dev, s->isys_tx, "intersys-tx",
                                  BEST1700_ISYS_GROUPS);
+    }
+    if (cmu_info_of(s) == &sys1600_info) {
+        qdev_init_gpio_in_named(dev, best1600_dsp_rx, "dsp-rx", 2);
     }
     if (cmu_info_of(s)->tz_set) {
         qdev_init_gpio_out_named(dev, s->tz_trigger, "tz-trigger", 32);
@@ -621,6 +701,21 @@ static const TypeInfo best1700_cmu_types[] = {
         .class_size = sizeof(Best1700CmuClass),
         .class_init = best1700_cmu_class_init,
         .class_data = &cmu_info,
+    }, {
+        .name = TYPE_BEST1600_AONCMU,
+        .parent = TYPE_BEST1700_CMU,
+        .class_init = best1700_cmu_class_init,
+        .class_data = &aon1600_info,
+    }, {
+        .name = TYPE_BEST1600_SUBCMU,
+        .parent = TYPE_BEST1700_CMU,
+        .class_init = best1700_cmu_class_init,
+        .class_data = &sub1600_info,
+    }, {
+        .name = TYPE_BEST1600_CMU,
+        .parent = TYPE_BEST1700_CMU,
+        .class_init = best1700_cmu_class_init,
+        .class_data = &sys1600_info,
     }, {
         .name = TYPE_BEST1700_AONCMU,
         .parent = TYPE_BEST1700_CMU,

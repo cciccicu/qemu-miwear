@@ -147,9 +147,9 @@ static void pl011_update(PL011State *s)
 /*
  * RX DMA: the request is asserted while the receive FIFO holds data and
  * RXDMAE is set; the DMA controller drains the FIFO by reading UARTDR.
- * Once it is empty the receive timeout interrupt is raised, which is how
- * DMA-driven receivers (BES best1700 console) learn that the line went
- * idle with a partially filled DMA buffer.
+ * BES latches a receive timeout after 32 idle bit periods even if DMA
+ * has already emptied the FIFO. Immediately raising RT on every drain
+ * splits one burst into multiple driver completions (e.g. UART1 FDL).
  */
 static void pl011_update_dma_rx(PL011State *s)
 {
@@ -174,6 +174,7 @@ static inline unsigned pl011_get_fifo_depth(PL011State *s)
 
 static inline void pl011_reset_rx_fifo(PL011State *s)
 {
+    timer_del(&s->rx_idle);
     s->read_count = 0;
     s->read_pos = 0;
 
@@ -276,6 +277,18 @@ static void pl011_write_txdata(PL011State *s, uint8_t data)
     pl011_update(s);
 }
 
+static unsigned int pl011_get_baudrate(const PL011State *s);
+
+static void pl011_dma_rx_idle(void *opaque)
+{
+    PL011State *s = opaque;
+
+    if ((s->dmacr & DMACR_RXDMAE) && s->read_count == 0) {
+        s->int_level |= INT_RT;
+        pl011_update(s);
+    }
+}
+
 static uint32_t pl011_read_rxdata(PL011State *s)
 {
     uint32_t c;
@@ -296,7 +309,14 @@ static uint32_t pl011_read_rxdata(PL011State *s)
         s->int_level &= ~INT_RX;
     }
     if (drained && (s->dmacr & DMACR_RXDMAE)) {
-        s->int_level |= INT_RT;
+        unsigned baud = pl011_get_baudrate(s);
+
+        if (s->dma_rx && baud) {
+            timer_mod(&s->rx_idle, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      DIV_ROUND_UP(32 * NANOSECONDS_PER_SECOND, baud));
+        } else {
+            s->int_level |= INT_RT;
+        }
     }
     trace_pl011_read_fifo(s->read_count, fifo_depth);
     s->rsr = c >> 8;
@@ -515,6 +535,9 @@ static void pl011_write(void *opaque, hwaddr offset,
         break;
     case 18: /* UARTDMACR */
         s->dmacr = value;
+        if (!(value & DMACR_RXDMAE)) {
+            timer_del(&s->rx_idle);
+        }
         if (value & ~DMACR_RXDMAE & 3) {
             qemu_log_mask(LOG_UNIMP, "pl011: TX DMA not implemented\n");
         }
@@ -676,6 +699,7 @@ static void pl011_init(Object *obj)
     for (i = 0; i < ARRAY_SIZE(s->irq); i++) {
         sysbus_init_irq(sbd, &s->irq[i]);
     }
+    timer_init_ns(&s->rx_idle, QEMU_CLOCK_VIRTUAL, pl011_dma_rx_idle, s);
     qdev_init_gpio_out_named(DEVICE(obj), &s->dma_rx, "dma-rx", 1);
 
     s->clk = qdev_init_clock_in(DEVICE(obj), "clk", pl011_clock_update, s,
@@ -713,6 +737,11 @@ static void pl011_reset(DeviceState *dev)
     pl011_reset_tx_fifo(s);
 }
 
+static void pl011_finalize(Object *obj)
+{
+    timer_del(&PL011(obj)->rx_idle);
+}
+
 static void pl011_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
@@ -728,6 +757,7 @@ static const TypeInfo pl011_arm_info = {
     .parent        = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(PL011State),
     .instance_init = pl011_init,
+    .instance_finalize = pl011_finalize,
     .class_init    = pl011_class_init,
 };
 

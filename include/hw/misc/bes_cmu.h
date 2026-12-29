@@ -16,6 +16,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(BesCmuState, BES_CMU)
 struct BesCmuState {
     SysBusDevice parent_obj;
     MemoryRegion iomem;         /* register window (0x400) */
+    bool lpu_gated;
 
     uint32_t regs[0x400 / 4];
     uint32_t setclr_state[16];  /* shared state words of set/clr pairs */
@@ -26,6 +27,8 @@ struct BesCmuState {
     /* intersys IPC interrupt lines:
      *   [0] tx0 -> NVIC 32   [1] tx1 -> NVIC 33
      *   [2] rx0 -> NVIC 34   [3] rx1 -> NVIC 35 */
+    qemu_irq cp_run;
+    qemu_irq cp_ipc[16];         /* 4 TX-done and 4 RX for each M33 */
     qemu_irq intersys_irq[4];
     qemu_irq bt_doorbell[2];    /* MCU2BT_DATA_IND rising -> BT side */
 };

@@ -209,6 +209,10 @@ static uint64_t bes_cmu_read(void *opaque, hwaddr offset, unsigned size)
                 v |= 1u << i;
             }
         }
+    } else if (offset == 0x8C && s->lpu_gated) {
+        /* On 1600 BTH, LPU_BUSY includes a clock that is ready but
+         * no longer requested (O62 CP+0xec9aa). */
+        v = (s->regs[idx] & ~0xc000u) | ((s->regs[idx] & 0x3000u) << 2);
     } else if (offset == 0x8C) {
         /* WAKEUP_CLK_CFG（reg_cmu_best1503.h:562-572）：
          *   bits[7:0]  TIMER_WT26 / bits[11:8] TIMER_WTPLL（配置，回读）
@@ -263,6 +267,19 @@ static void bes_cmu_write(void *opaque, hwaddr offset, uint64_t value,
         }
         if (offset == CMU_OFF_ISIRQ_SET || offset == CMU_OFF_ISIRQ_CLR) {
             cmu_isirq_write(s, is_set, value);
+        } else if ((offset == 0x34 || offset == 0x38) && (value & BIT(23))) {
+            /* HRESETN: 1502X CP is module 23. */
+            qemu_set_irq(s->cp_run, !is_set);
+        } else if (p->state_idx == 7 || p->state_idx == 9) {
+            /* CP2MCU (0x98) and MCU2CP (0xb8) inboxes. The peer
+             * clears the indication and independently posts DONE. */
+            unsigned base = p->state_idx == 7 ? 0 : 8;
+
+            for (int bit = 0; bit < 8; bit++) {
+                if (value & BIT(bit)) {
+                    qemu_set_irq(s->cp_ipc[base + bit], is_set);
+                }
+            }
         }
         return;
     }
@@ -307,17 +324,24 @@ static void bes_cmu_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->iomem, OBJECT(dev), &bes_cmu_ops, s,
                           "bes.cmu", 0x400);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
+    qdev_init_gpio_out_named(dev, &s->cp_run, "cp-run", 1);
+    qdev_init_gpio_out_named(dev, s->cp_ipc, "cp-ipc", 16);
     qdev_init_gpio_out_named(dev, s->intersys_irq, "intersys-irq", 4);
     qdev_init_gpio_out_named(dev, s->bt_doorbell, "bt-doorbell", 2);
     qdev_init_gpio_in_named(dev, cmu_bt_ind_ack, "bt-ind-ack", 2);
     qdev_init_gpio_in_named(dev, cmu_bt2mcu, "bt2mcu", 2);
 }
 
+static const Property bes_cmu_props[] = {
+    DEFINE_PROP_BOOL("lpu-gated", BesCmuState, lpu_gated, false),
+};
+
 static void bes_cmu_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = bes_cmu_realize;
+    device_class_set_props(dc, bes_cmu_props);
     device_class_set_legacy_reset(dc, bes_cmu_reset);
 }
 

@@ -27,18 +27,25 @@ typedef struct BesGpioBank {
     uint32_t ext;           /* externally driven input levels */
 } BesGpioBank;
 
+/* Each core has its own PSC mask over the same latched GPIO events. */
+typedef struct BesGpioRoute {
+    qemu_irq irq;
+    uint32_t mask[BES_GPIO_BANKS];
+    uint32_t enable_off[BES_GPIO_BANKS];
+    uint32_t status_off[BES_GPIO_BANKS];
+} BesGpioRoute;
+
 struct BesGpioState {
     SysBusDevice parent_obj;
     MemoryRegion bank_mr[BES_GPIO_BANKS];
     MemoryRegion psc_mr;
-    qemu_irq irq;
+    BesGpioRoute route[2];
     qemu_irq out[BES_GPIO_PINS];
 
     BesGpioBank bank[BES_GPIO_BANKS];
-    uint32_t psc_en[BES_GPIO_BANKS];
+    uint32_t psc_banks;             /* other banks feed GPIO IRQ directly */
+    uint32_t first_width;
     uint32_t psc_size;              /* PSC window size */
-    uint32_t psc_en_off[BES_GPIO_BANKS];
-    uint32_t psc_st_off[BES_GPIO_BANKS];
     uint32_t psc_regs[0x400 / 4];   /* the rest of the PSC window */
 };
 

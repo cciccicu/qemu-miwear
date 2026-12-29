@@ -590,29 +590,69 @@ static void le_record(BesBtssState *s, int side, uint16_t opcode,
 
 /* ---- connection setup ---- */
 
-/* deliver a page once its target scans for pages, or let it time out */
+/* Page and connection-accept timeouts use 625 us slots. */
+static int64_t deadline_ms(int64_t now, uint16_t slots)
+{
+    return now + MAX(1, DIV_ROUND_UP(slots * 5, 8));
+}
+
+/*
+ * Two controllers can page one another during reconnection, before
+ * either has received a Connection Request. Each attempt has its own
+ * deadline. The first one to reach a listening peer wins the air link.
+ * Only an explicit Accept Connection Request can bring the link up.
+ */
 static void page_check(BesBtssState *s)
 {
-    int side = s->link.central, t = other(side);
-    uint8_t ev[10];
+    BesBtssLink *link = &s->link;
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
+    int64_t next = INT64_MAX;
 
-    if (s->link.state != BTSS_LINK_PAGING || !s->link.page_wait) {
+    if (link->state == BTSS_LINK_REQUESTED) {
+        if (now < link->accept_deadline_ms) {
+            timer_mod(s->page_timer, link->accept_deadline_ms);
+            return;
+        }
+        trace_bes_btss_link("accept timeout");
+        ev_conn_complete(s, link->central, ERR_ACCEPT_TIMEOUT,
+                         s->host[other(link->central)].bdaddr);
+        link->state = BTSS_LINK_PAGING;
+    }
+    if (link->state != BTSS_LINK_PAGING) {
         return;
     }
-    if (s->host[t].scan_enable & 0x02) {
-        s->link.page_wait = false;
-        timer_del(s->page_timer);
-        memcpy(ev, s->host[side].bdaddr, 6);
-        memcpy(ev + 6, s->host[side].cod, 3);
-        ev[9] = 0x01;               /* ACL */
-        btss_event(s, t, EVT_CONN_REQUEST, ev, sizeof(ev));
-    } else if (qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) >=
-               s->link.page_deadline_ms) {
-        trace_bes_btss_link("page timeout");
-        ev_conn_complete(s, side, ERR_PAGE_TIMEOUT, s->host[t].bdaddr);
+    for (int side = 0; side < BTSS_SIDES; side++) {
+        int t = other(side);
+        int64_t deadline = link->page_deadline_ms[side];
+
+        if (!deadline) {
+            continue;
+        }
+        if (now >= deadline) {
+            link->page_deadline_ms[side] = 0;
+            trace_bes_btss_link("page timeout");
+            ev_conn_complete(s, side, ERR_PAGE_TIMEOUT, s->host[t].bdaddr);
+        } else if (s->host[t].scan_enable & 0x02) {
+            uint8_t ev[10];
+
+            link->page_deadline_ms[side] = 0;
+            link->state = BTSS_LINK_REQUESTED;
+            link->central = side;
+            link->accept_deadline_ms = deadline_ms(now, s->host[t].accept_timeout);
+            timer_mod(s->page_timer, link->accept_deadline_ms);
+            memcpy(ev, s->host[side].bdaddr, 6);
+            memcpy(ev + 6, s->host[side].cod, 3);
+            ev[9] = 0x01;           /* ACL */
+            btss_event(s, t, EVT_CONN_REQUEST, ev, sizeof(ev));
+            return;
+        } else {
+            next = MIN(next, deadline);
+        }
+    }
+    if (next == INT64_MAX) {
         link_down(s);
     } else {
-        timer_mod(s->page_timer, s->link.page_deadline_ms);
+        timer_mod(s->page_timer, next);
     }
 }
 
@@ -631,9 +671,14 @@ static void link_create_connection(BesBtssState *s, int side,
         btss_cmd_status(s, side, 0x0405, ERR_INVALID_PARAMS);
         return;
     }
-    if (s->link.state != BTSS_LINK_IDLE) {
+    if (s->link.state == BTSS_LINK_UP) {
         btss_cmd_status(s, side, 0x0405, addr_is(s, t, p) ?
                         ERR_CONN_EXISTS : ERR_CMD_DISALLOWED);
+        return;
+    }
+    if (s->link.state == BTSS_LINK_REQUESTED ||
+        s->link.page_deadline_ms[side]) {
+        btss_cmd_status(s, side, 0x0405, ERR_CMD_DISALLOWED);
         return;
     }
     btss_cmd_status(s, side, 0x0405, 0x00);
@@ -641,18 +686,11 @@ static void link_create_connection(BesBtssState *s, int side,
         ev_conn_complete(s, side, ERR_PAGE_TIMEOUT, p);
         return;
     }
-    trace_bes_btss_link("paging");
+    trace_bes_btss_link(s->link.state == BTSS_LINK_PAGING ?
+                        "reciprocal paging" : "paging");
     s->link.state = BTSS_LINK_PAGING;
-    s->link.central = side;
-    /*
-     * A page lasts up to the pager's Page_Timeout (slots of 0.625 ms); a
-     * target that does not scan for pages now may still start within it
-     * (hosts open page scan windows, e.g. the band between its LE
-     * advertising bursts).
-     */
-    s->link.page_wait = true;
-    s->link.page_deadline_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
-                               h->page_timeout * 5 / 8;
+    s->link.page_deadline_ms[side] = deadline_ms(
+        qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL), h->page_timeout);
     page_check(s);
 }
 
@@ -662,15 +700,20 @@ static void link_create_connection_cancel(BesBtssState *s, int side,
     if (plen < 6) {
         return;
     }
-    if (s->link.state != BTSS_LINK_PAGING || s->link.central != side ||
-        !addr_is(s, other(side), p)) {
+    if (!addr_is(s, other(side), p) ||
+        (!s->link.page_deadline_ms[side] &&
+         !(s->link.state == BTSS_LINK_REQUESTED && s->link.central == side))) {
         cmd_complete_addr(s, side, 0x0408, s->link.state == BTSS_LINK_UP ?
                           ERR_CONN_EXISTS : ERR_UNKNOWN_CONN, p);
         return;
     }
     cmd_complete_addr(s, side, 0x0408, 0x00, p);
     ev_conn_complete(s, side, ERR_UNKNOWN_CONN, p);
-    link_down(s);
+    if (s->link.state == BTSS_LINK_REQUESTED && s->link.central == side) {
+        s->link.state = BTSS_LINK_PAGING;
+    }
+    s->link.page_deadline_ms[side] = 0;
+    page_check(s);
 }
 
 static void link_accept(BesBtssState *s, int side, const uint8_t *p,
@@ -678,13 +721,15 @@ static void link_accept(BesBtssState *s, int side, const uint8_t *p,
 {
     int i;
 
-    if (plen < 7 || s->link.state != BTSS_LINK_PAGING || s->link.page_wait ||
+    if (plen < 7 || s->link.state != BTSS_LINK_REQUESTED ||
         s->link.central == side || !addr_is(s, other(side), p)) {
         btss_cmd_status(s, side, 0x0409, ERR_UNKNOWN_CONN);
         return;
     }
     btss_cmd_status(s, side, 0x0409, 0x00);
     trace_bes_btss_link("link up");
+    timer_del(s->page_timer);
+    memset(s->link.page_deadline_ms, 0, sizeof(s->link.page_deadline_ms));
     s->link.state = BTSS_LINK_UP;
     s->link.handle = BTSS_ACL_HANDLE;
     if (p[6] == 0x00) {             /* the acceptor becomes central */
@@ -701,14 +746,15 @@ static void link_accept(BesBtssState *s, int side, const uint8_t *p,
 static void link_reject(BesBtssState *s, int side, const uint8_t *p,
                         unsigned plen)
 {
-    if (plen < 7 || s->link.state != BTSS_LINK_PAGING || s->link.page_wait ||
+    if (plen < 7 || s->link.state != BTSS_LINK_REQUESTED ||
         s->link.central == side || !addr_is(s, other(side), p)) {
         btss_cmd_status(s, side, 0x040A, ERR_UNKNOWN_CONN);
         return;
     }
     btss_cmd_status(s, side, 0x040A, 0x00);
     ev_conn_complete(s, other(side), p[6], s->host[side].bdaddr);
-    link_down(s);
+    s->link.state = BTSS_LINK_PAGING;
+    page_check(s);
 }
 
 static void link_disconnect(BesBtssState *s, int side, const uint8_t *p,
@@ -734,6 +780,11 @@ static void link_lost(BesBtssState *s, int gone)
         ev_disconn_complete(s, t, ERR_CONN_TIMEOUT);
         break;
     case BTSS_LINK_PAGING:
+        if (s->link.page_deadline_ms[t]) {
+            ev_conn_complete(s, t, ERR_PAGE_TIMEOUT, s->host[gone].bdaddr);
+        }
+        break;
+    case BTSS_LINK_REQUESTED:
         ev_conn_complete(s, t, s->link.central == t ?
                          ERR_PAGE_TIMEOUT : ERR_ACCEPT_TIMEOUT,
                          s->host[gone].bdaddr);
@@ -1121,6 +1172,7 @@ void btss_link_host_reset(BesBtssState *s, int side)
     h->inquiry_mode = 0;
     h->iac = BTSS_GIAC;
     h->page_timeout = BTSS_PAGE_TIMEOUT_DFLT;
+    h->accept_timeout = 0x1F40;
     h->acl_len = 0;
     h->ssp = h->sc = h->le = false;
     h->key_valid = h->replied = false;
@@ -1142,6 +1194,11 @@ static void link_record(BesBtssState *s, int side, uint16_t opcode,
     case 0x0C13:                    /* Write Local Name */
         memcpy(h->name, p, MIN(plen, 248u));
         break;
+    case 0x0C16:                    /* Write Connection Accept Timeout */
+        if (plen >= 2) {
+            h->accept_timeout = lduw_le_p(p);
+        }
+        break;
     case 0x0C18:                    /* Write Page Timeout */
         if (plen >= 2) {
             h->page_timeout = lduw_le_p(p);
@@ -1151,7 +1208,8 @@ static void link_record(BesBtssState *s, int side, uint16_t opcode,
         if (plen >= 1) {
             h->scan_enable = p[0];
         }
-        if (s->link.page_wait && (h->scan_enable & 0x02)) {
+        if (s->link.state == BTSS_LINK_PAGING &&
+            s->link.page_deadline_ms[other(side)] && (h->scan_enable & 0x02)) {
             /* the Connection Request follows this command's completion */
             timer_mod(s->page_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
         }
@@ -1395,7 +1453,19 @@ static void radio_process(BesBtssState *s)
             break;
         }
         if (p[0] == H4_CMD) {
+            /*
+             * Loopback can complete consecutive HCI commands in the
+             * same dispatch, including ones generated by asynchronous
+             * events. Give the peer serial command path a turnaround
+             * interval. Keep the next packet in the existing FIFO; do
+             * not sleep in the emulator or change any event payloads.
+             */
+            if (timer_pending(s->peer_cmd_timer)) {
+                break;
+            }
             btss_hci_command(s, BTSS_PEER, p, need);
+            timer_mod(s->peer_cmd_timer,
+                      qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 40);
         } else {
             btss_link_acl(s, BTSS_PEER, p, need);
         }
@@ -1436,6 +1506,7 @@ static void radio_event(void *opaque, QEMUChrEvent event)
     case CHR_EVENT_CLOSED:
         trace_bes_btss_link("peer detached");
         btss_link_host_reset(s, BTSS_PEER);
+        timer_del(s->peer_cmd_timer);
         s->radio_open = false;
         s->rlen = 0;
         break;
@@ -1499,6 +1570,7 @@ void btss_link_realize(BesBtssState *s, Error **errp)
     btss_le_realize(s);
     s->air_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, air_free, s);
     s->page_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, page_timer_cb, s);
+    s->peer_cmd_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, air_free, s);
     qemu_chr_fe_set_handlers(&s->radio, radio_can_receive, radio_receive,
                              radio_event, NULL, s, NULL, true);
 }

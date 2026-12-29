@@ -1,3 +1,4 @@
+system_ss.add(when: 'CONFIG_BES_BOARD', if_true: files('bes_rtc.c'))
 
 system_ss.add(when: 'CONFIG_DS1338', if_true: files('ds1338.c'))
 system_ss.add(when: 'CONFIG_M41T80', if_true: files('m41t80.c'))

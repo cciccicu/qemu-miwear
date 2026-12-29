@@ -33,6 +33,8 @@
 
 #define BES_HDR_MAGIC    0xFFFFFFFFu
 #define BES_HDR_MAGIC_BOOT_STRUCT 0xBE57EC1Cu
+#define BES_HDR_VERSION_V4 0x00040000u
+#define BES_HDR_VERSION_V4_SIGNED 0x00040001u
 #define BES_HDR_VERSION  0x00050000u
 #define BES_HDR_VERSION_SIGNED 0x00050001u
 
@@ -92,6 +94,13 @@ static bool bes_parse_boot_cfg(BesImage *img, const char *text, Error **errp)
         p = eol + 1;
     }
 
+    /* BEST1600 publishes only the cached window. The image trailer and
+     * TEE -> non-secure entry use the executable NC window above it. */
+    if (got_flash && !got_flash_nc && img->flash_base == 0x28000000 &&
+        g_str_equal(img->chip, "best1600")) {
+        img->flash_nc_base = 0x2c000000;
+        got_flash_nc = true;
+    }
     if (!got_flash || !got_flash_nc || !got_ota) {
         error_setg(errp, "BES image boot info missing "
                    "FLASH_BASE/FLASH_NC_BASE/OTA_CODE_OFFSET");
@@ -121,7 +130,9 @@ bool bes_image_load(BesImage *img, const char *path, Error **errp)
     uint32_t magic = bes_ldl(img->data);
     uint32_t version = bes_ldl(img->data + 0x04);
     if ((magic != BES_HDR_MAGIC && magic != BES_HDR_MAGIC_BOOT_STRUCT) ||
-        (version != BES_HDR_VERSION && version != BES_HDR_VERSION_SIGNED)) {
+        (version != BES_HDR_VERSION_V4 && version != BES_HDR_VERSION_V4_SIGNED &&
+         version != BES_HDR_VERSION &&
+         version != BES_HDR_VERSION_SIGNED)) {
         error_setg(errp, "%s: not a BES image (magic=0x%08x ver=0x%08x)",
                    path, magic, version);
         goto fail;
@@ -143,6 +154,28 @@ bool bes_image_load(BesImage *img, const char *path, Error **errp)
     }
 
     uint32_t boot_info_ptr = bes_ldl(img->data + BES_OFF_BOOTINFO_PTR);
+    uint32_t footer_base = bes_ldl(img->data + img->size - 4);
+    if (boot_info_ptr < footer_base) {
+        error_setg(errp, "%s: bad boot info pointer", path);
+        goto fail;
+    }
+    uint64_t boot_off = (uint64_t)boot_info_ptr - footer_base;
+    if (boot_off >= img->size - 4 ||
+        !memchr(img->data + boot_off, 0, img->size - 4 - boot_off)) {
+        error_setg(errp, "%s: boot info offset out of range", path);
+        goto fail;
+    }
+
+    if (!bes_parse_boot_cfg(img, (const char *)img->data + boot_off, errp)) {
+        goto fail;
+    }
+    img->cached_base = img->flash_base + img->ota_code_offset;
+    img->nc_base = img->flash_nc_base + img->ota_code_offset;
+    img->has_boot_cfg = true;
+
+    /* consistency check (same as the IDA loader) */
+
+    bool direct = g_str_equal(img->chip, "best1600");
     uint32_t mapped_off = 0, mapped_ptr = 0;
     uint32_t stub;
 
@@ -151,6 +184,22 @@ bool bes_image_load(BesImage *img, const char *path, Error **errp)
         uint32_t lit;
 
         /* ldr r0,[pc,#imm8*4] (0x48xx); bx r0 (0x4700) */
+        if (direct) {
+            /* V4 reset entry starts with LDR r0, =stack_top; MSR MSP,r0
+             * and the same pair for MSPLIM, without a BX trampoline. */
+            if (p[1] != 0x48 || bes_ldl(p + 2) != 0x8808f380 ||
+                p[7] != 0x48 || bes_ldl(p + 8) != 0x880af380) {
+                continue;
+            }
+            lit = ((stub + 4) & ~3u) + p[0] * 4;
+            if (lit != ((stub + 10) & ~3u) + p[6] * 4 - 4 ||
+                lit + BES_OFF_BSS_END > img->size) {
+                continue;
+            }
+            mapped_off = lit - 4;
+            mapped_ptr = img->nc_base + stub + 4;
+            break;
+        }
         if (p[1] != 0x48 || p[2] != 0x00 || p[3] != 0x47) {
             continue;
         }
@@ -172,29 +221,12 @@ bool bes_image_load(BesImage *img, const char *path, Error **errp)
     img->xip_base = (mapped_ptr & ~1u) - (stub + 4);
     img->entry = img->xip_base + stub;
 
-    /* last 4 bytes = NC-alias mapped base, used to locate boot info */
-    uint32_t mapped_nc = bes_ldl(img->data + img->size - 4);
-    if (boot_info_ptr < mapped_nc) {
-        error_setg(errp, "%s: bad boot info pointer", path);
-        goto fail;
-    }
-    uint64_t boot_off = (uint64_t)boot_info_ptr - mapped_nc;
-    if (boot_off >= img->size - 4) {
-        error_setg(errp, "%s: boot info offset out of range", path);
-        goto fail;
-    }
-
-    if (!bes_parse_boot_cfg(img, (const char *)img->data + boot_off, errp)) {
-        goto fail;
-    }
-    img->cached_base = img->flash_base + img->ota_code_offset;
-    img->nc_base = img->flash_nc_base + img->ota_code_offset;
-    img->has_boot_cfg = true;
-
-    /* consistency check (same as the IDA loader) */
-    if (img->nc_base != mapped_nc) {
-        error_setg(errp, "%s: NC base mismatch (parsed 0x%08x != footer 0x%08x)",
-                   path, img->nc_base, mapped_nc);
+    /* The v4 footer uses the cached alias, v5 the non-cacheable alias. */
+    uint32_t expected = !direct && version == BES_HDR_VERSION_V4 ?
+                        img->cached_base : img->nc_base;
+    if (expected != footer_base) {
+        error_setg(errp, "%s: flash base mismatch (parsed 0x%08x != footer 0x%08x)",
+                   path, expected, footer_base);
         goto fail;
     }
 
@@ -207,7 +239,7 @@ bool bes_image_load(BesImage *img, const char *path, Error **errp)
     img->bss_end    = bes_ldl(img->data + mapped_off + BES_OFF_BSS_END);
 
     if (!(img->msplim < img->msp &&
-          img->data_start < img->data_end &&
+          img->data_start <= img->data_end &&
           img->data_end == img->bss_start &&
           img->bss_start <= img->bss_end)) {   /* bss 可为空（==） */
         error_setg(errp, "%s: RAM layout validation failed", path);

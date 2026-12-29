@@ -41,10 +41,15 @@ typedef struct BesBoardI2C {
     uint8_t addr;
     int irq_gpio;               /* interrupt / data-ready line, -1 = none */
     int reset_gpio;             /* hardware reset line, -1 = none */
+    bool swap_xy;               /* touch sensor column/row order */
     bool hyn92xx;               /* true = Hynitron hyn92xx driver, false = Xiaomi cst92xx */
-    uint32_t part_no;           /* touch IC part number / Zinitix
-                                 * hardware id (0 = default) */
+    uint32_t part_no;           /* part number / Zinitix hardware id
+                                 * (0 = default) */
+    uint32_t reg_version;       /* Zinitix parameter table revision */
     uint32_t fw_version;        /* touch firmware version property (0 = default) */
+    uint16_t project_id;        /* Hynitron panel assembly */
+    uint8_t tx, rx;             /* electrode grid */
+    uint32_t fw_checksum;
 } BesBoardI2C;
 
 /* how the firmware's soft gauge reads its VBAT -> charge table */
@@ -75,15 +80,21 @@ typedef struct BesBoardBattery {
     bool pmu_ac_on;             /* VBUS reaches the PMU's AC_ON detector */
 } BesBoardBattery;
 
+typedef struct BesModemPins {
+    unsigned enable;            /* PMU pin, in the HAL numbering */
+    unsigned pbint;             /* power-on request, SoC output */
+} BesModemPins;
+
 typedef struct BesBoard {
     const char *name;           /* profile=<name> */
     const char *desc;
     const char *chip;           /* the firmware's CHIP= */
-    const char *product;        /* the firmware's "miwear.watch.<product>" */
+    const char *product;        /* full product identifier in the firmware */
 
     /* display panel; 0 x 0 = no display modelled */
     uint32_t panel_width;
     uint32_t panel_height;
+    unsigned id_gpio;           /* assembly strap tied high, 0 = none */
     int lcd_te_gpio;            /* tearing-effect line, -1 = none */
     /* GRAM column / row where the visible area starts (CASET / RASET of a
      * full-screen frame), 0 for panels whose GRAM is the visible area */
@@ -92,13 +103,27 @@ typedef struct BesBoard {
     /* panel on a MIPI DSI host (best1502p 0x40230000) instead of the
      * LCDC's QSPI: its DCS 0x04 ID bytes, low byte first; 0 = no DSI */
     uint32_t dsi_panel_id;
+    bool icna;
+    bool vglite_shared_clut;   /* one palette for all indexed pixel depths */
 
+    BesModemPins modem;         /* UWS6121 on UART1 if populated */
     BesBoardI2C touch;
     BesBoardI2C light;          /* ambient light / PPG front end, -1 irq */
     BesBoardI2C nfc;
     BesBoardI2C gauge;          /* battery fuel gauge */
     BesBoardI2C charger;        /* battery charger */
-    BesBoardI2C sensor_switch;  /* load switch on the sensor core's I2C */
+    struct {
+        const char *type;
+        unsigned bus;           /* SPI0, SPILCD, SPI1 */
+        unsigned cs_gpio;
+        unsigned irq_gpio;
+        uint8_t chip_id;        /* AP SPI0 BMI2 series product ID */
+    } imu;
+    struct {
+        const char *type;
+        unsigned cs, clk, data, irq;
+    } crown;                    /* bit-banged optical sensor */
+    BesBoardI2C sensor_i2c[3]; /* devices on the sensor hub's own buses */
     int nfc_ven_gpio;           /* NFC enable, SoC output */
     /*
      * what the NFC controller reports in CORE_RESET_NTF: the byte the
@@ -168,6 +193,7 @@ struct BesMachineState {
     char *tee_image;
     char *sensor_image;
     char *sensor_nor;
+    char *modem_nor;
 
     const BesSoc *soc;
     const BesBoard *board;
@@ -176,6 +202,7 @@ struct BesMachineState {
     uint8_t battery_level;
     bool battery_charging;
     BesBatteryLinks battery;
+    Object *imu_input, *mag_input, *baro_input, *light_input;
 };
 
 struct BesMachineClass {
@@ -192,12 +219,24 @@ char *bes_machine_tee_image(MachineState *ms);
  * -kernel firmware), NULL for none; g_free() it */
 char *bes_machine_sensor_image(MachineState *ms);
 
+/* Touch and NFC signals can terminate on either the SoC or the PMU. */
+void bes_board_panel_devices(const BesBoard *board, I2CBus **i2c_bus,
+                           DeviceState *gpio, DeviceState *lcdc, int gpio_count,
+                           DeviceState *pmu, int pmu_base);
+
 /* the board's push buttons as a gpio-keys device, NULL if it has none */
 DeviceState *bes_board_create_keys(const BesBoard *board);
 
 /* hand the board's battery links to the machine, which drives them from
  * battery-level / battery-charging (now and after every reset) */
 void bes_machine_attach_battery(MachineState *ms, const BesBatteryLinks *l);
+
+void bes_m33_btss(MachineState *machine, DeviceState *armv7m, DeviceState *cmu,
+                  MemoryRegion *sysmem, bool direct);
+
+#define BES_M33_BT_RAM_BASE      0xc0000000
+#define BES_M33_BT_EXCH_BASE     0xd0210000
+#define BES_M33_BT_EXCH_SIZE     0x10000
 
 /* MIRAGE_PROFILE: guest-time PC sampling (mirage_profile.c) */
 void mirage_profile_start(void);

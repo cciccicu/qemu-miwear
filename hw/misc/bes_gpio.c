@@ -60,31 +60,44 @@ static uint32_t bes_gpio_status(BesGpioState *s, int n)
 
 static void bes_gpio_update(BesGpioState *s)
 {
-    bool level = false;
-    int n;
+    for (size_t i = 0; i < ARRAY_SIZE(s->route); i++) {
+        BesGpioRoute *r = &s->route[i];
+        bool level = false;
 
-    for (n = 0; n < BES_GPIO_BANKS; n++) {
-        if (bes_gpio_status(s, n) & s->psc_en[n]) {
-            level = true;
+        if (!r->irq) {
+            continue;
         }
+        for (int n = 0; n < BES_GPIO_BANKS; n++) {
+            /* Only AON banks routed by PSC reach the secondary core. */
+            uint32_t mask = n < s->psc_banks ? r->mask[n] :
+                            (i == 0 ? UINT32_MAX : 0);
+
+            if (bes_gpio_status(s, n) & mask) {
+                level = true;
+                break;
+            }
+        }
+        qemu_set_irq(r->irq, level);
     }
-    qemu_set_irq(s->irq, level);
 }
 
 /* recompute pin levels after any change; latch edges, drive outputs */
-static void bes_gpio_levels_changed(BesGpioState *s, int n, uint32_t old)
+static void bes_gpio_levels_changed(BesGpioState *s, int n, uint32_t old,
+                                    uint32_t old_ddr)
 {
     BesGpioBank *b = &s->bank[n];
     uint32_t now = bes_gpio_levels(b);
     uint32_t rise = now & ~old, fall = old & ~now;
     uint32_t edge = (rise & b->polarity) | (fall & ~b->polarity);
-    uint32_t changed_out = (now ^ old) & b->ddr;
+    /* SDIO may be temporarily driven by a peripheral. When taking the
+     * pin back, drive it even if the external level already matches. */
+    uint32_t changed_out = ((now ^ old) | ~old_ddr) & b->ddr;
     int i;
 
     b->raw |= edge & b->inttype_level;
     for (i = 0; i < 32; i++) {
         if (changed_out & (1u << i)) {
-            qemu_set_irq(s->out[n * 32 + i], (now >> i) & 1);
+            qemu_set_irq(s->out[(n ? s->first_width + (n - 1) * 32 : 0) + i], (now >> i) & 1);
         }
     }
     bes_gpio_update(s);
@@ -93,11 +106,17 @@ static void bes_gpio_levels_changed(BesGpioState *s, int n, uint32_t old)
 static void bes_gpio_set_input(void *opaque, int pin, int level)
 {
     BesGpioState *s = BES_GPIO(opaque);
-    BesGpioBank *b = &s->bank[pin / 32];
-    uint32_t old = bes_gpio_levels(b);
+    unsigned offset = pin < s->first_width ? pin : pin - s->first_width + 32;
+    BesGpioBank *b;
+    uint32_t old;
 
-    b->ext = deposit32(b->ext, pin % 32, 1, level != 0);
-    bes_gpio_levels_changed(s, pin / 32, old);
+    if (offset >= BES_GPIO_PINS) {
+        return;
+    }
+    b = &s->bank[offset / 32];
+    old = bes_gpio_levels(b);
+    b->ext = deposit32(b->ext, offset % 32, 1, level != 0);
+    bes_gpio_levels_changed(s, offset / 32, old, b->ddr);
 }
 
 static uint64_t bes_gpio_bank_read(void *opaque, hwaddr offset,
@@ -131,7 +150,8 @@ static uint64_t bes_gpio_bank_read(void *opaque, hwaddr offset,
     case 0x40:                          /* masked status */
         return bes_gpio_status(s, n);
     case 0x44:                          /* raw status */
-        return b->raw | bes_gpio_level_raw(b);
+        /* INTEN gates the source before INTMASK is applied. */
+        return (b->raw | bes_gpio_level_raw(b)) & b->inten;
     case 0x50:
         return bes_gpio_levels(b);
     default:
@@ -147,6 +167,7 @@ static void bes_gpio_bank_write(void *opaque, hwaddr offset, uint64_t value,
     BesGpioState *s = BES_GPIO(opaque);
     BesGpioBank *b = &s->bank[n];
     uint32_t old = bes_gpio_levels(b);
+    uint32_t old_ddr = b->ddr;
     uint32_t v = value;
 
     switch (offset) {
@@ -200,7 +221,7 @@ static void bes_gpio_bank_write(void *opaque, hwaddr offset, uint64_t value,
                       n, (unsigned)offset, v);
         return;
     }
-    bes_gpio_levels_changed(s, n, old);
+    bes_gpio_levels_changed(s, n, old, old_ddr);
 }
 
 #define BES_GPIO_BANK_OPS(n)                                                \
@@ -234,42 +255,48 @@ static const MemoryRegionOps bes_gpio_bank_ops[BES_GPIO_BANKS] = {
  * +0x08 enable, +0x0C..+0x14 status). Other words of the window are plain
  * storage (best1700 maps the window over the whole PSC block).
  */
-static int bes_gpio_psc_reg(BesGpioState *s, hwaddr offset, bool *status)
+static BesGpioRoute *bes_gpio_psc_route(BesGpioState *s, hwaddr offset,
+                                        unsigned *bank)
 {
-    int n;
+    for (size_t i = 0; i < ARRAY_SIZE(s->route); i++) {
+        BesGpioRoute *r = &s->route[i];
 
-    for (n = 0; n < BES_GPIO_BANKS; n++) {
-        if (offset == s->psc_en_off[n] || offset == s->psc_st_off[n]) {
-            *status = offset == s->psc_st_off[n];
-            return n;
+        for (unsigned n = 0; n < s->psc_banks; n++) {
+            if (offset == r->enable_off[n] || offset == r->status_off[n]) {
+                *bank = n;
+                return r;
+            }
         }
     }
-    return -1;
+    return NULL;
 }
 
 static uint64_t bes_gpio_psc_read(void *opaque, hwaddr offset, unsigned size)
 {
     BesGpioState *s = BES_GPIO(opaque);
-    bool status;
-    int n = bes_gpio_psc_reg(s, offset, &status);
+    unsigned n;
+    BesGpioRoute *r = bes_gpio_psc_route(s, offset, &n);
 
-    if (n < 0) {
+    if (!r) {
         return s->psc_regs[offset / 4];
     }
-    return status ? bes_gpio_status(s, n) & s->psc_en[n] : s->psc_en[n];
+    if (offset == r->status_off[n]) {
+        return bes_gpio_status(s, n) & r->mask[n];
+    }
+    return r->mask[n];
 }
 
 static void bes_gpio_psc_write(void *opaque, hwaddr offset, uint64_t value,
                                unsigned size)
 {
     BesGpioState *s = BES_GPIO(opaque);
-    bool status;
-    int n = bes_gpio_psc_reg(s, offset, &status);
+    unsigned n;
+    BesGpioRoute *r = bes_gpio_psc_route(s, offset, &n);
 
-    if (n < 0) {
+    if (!r) {
         s->psc_regs[offset / 4] = value;
-    } else if (!status) {
-        s->psc_en[n] = value;
+    } else if (offset == r->enable_off[n]) {
+        r->mask[n] = value;
         bes_gpio_update(s);
     } else {
         qemu_log_mask(LOG_GUEST_ERROR, "bes.gpio: PSC status +0x%02x is "
@@ -297,7 +324,10 @@ static void bes_gpio_reset(DeviceState *dev)
 
         memset(&s->bank[n], 0, sizeof(s->bank[n]));
         s->bank[n].ext = ext;
-        s->psc_en[n] = 0;
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(s->route); i++) {
+        memset(s->route[i].mask, 0, sizeof(s->route[i].mask));
+        qemu_irq_lower(s->route[i].irq);
     }
     memset(s->psc_regs, 0, sizeof(s->psc_regs));
 }
@@ -306,6 +336,10 @@ static void bes_gpio_realize(DeviceState *dev, Error **errp)
 {
     BesGpioState *s = BES_GPIO(dev);
 
+    if (!s->first_width || s->first_width > 32 || s->psc_banks > BES_GPIO_BANKS) {
+        error_setg(errp, "bes.gpio: invalid bank layout");
+        return;
+    }
     if (s->psc_size > sizeof(s->psc_regs)) {
         error_setg(errp, "bes.gpio: psc-size too large");
         return;
@@ -316,13 +350,21 @@ static void bes_gpio_realize(DeviceState *dev, Error **errp)
 }
 
 static const Property bes_gpio_props[] = {
+    DEFINE_PROP_UINT32("psc-banks", BesGpioState, psc_banks, BES_GPIO_BANKS),
+    DEFINE_PROP_UINT32("first-width", BesGpioState, first_width, 32),
     DEFINE_PROP_UINT32("psc-size", BesGpioState, psc_size, 0x18),
-    DEFINE_PROP_UINT32("psc-en0", BesGpioState, psc_en_off[0], 0x00),
-    DEFINE_PROP_UINT32("psc-en1", BesGpioState, psc_en_off[1], 0x04),
-    DEFINE_PROP_UINT32("psc-en2", BesGpioState, psc_en_off[2], 0x08),
-    DEFINE_PROP_UINT32("psc-st0", BesGpioState, psc_st_off[0], 0x0C),
-    DEFINE_PROP_UINT32("psc-st1", BesGpioState, psc_st_off[1], 0x10),
-    DEFINE_PROP_UINT32("psc-st2", BesGpioState, psc_st_off[2], 0x14),
+    DEFINE_PROP_UINT32("psc-en0", BesGpioState, route[0].enable_off[0], 0x00),
+    DEFINE_PROP_UINT32("psc-en1", BesGpioState, route[0].enable_off[1], 0x04),
+    DEFINE_PROP_UINT32("psc-en2", BesGpioState, route[0].enable_off[2], 0x08),
+    DEFINE_PROP_UINT32("psc-st0", BesGpioState, route[0].status_off[0], 0x0C),
+    DEFINE_PROP_UINT32("psc-st1", BesGpioState, route[0].status_off[1], 0x10),
+    DEFINE_PROP_UINT32("psc-st2", BesGpioState, route[0].status_off[2], 0x14),
+    DEFINE_PROP_UINT32("bth-en0", BesGpioState, route[1].enable_off[0], -1),
+    DEFINE_PROP_UINT32("bth-en1", BesGpioState, route[1].enable_off[1], -1),
+    DEFINE_PROP_UINT32("bth-en2", BesGpioState, route[1].enable_off[2], -1),
+    DEFINE_PROP_UINT32("bth-st0", BesGpioState, route[1].status_off[0], -1),
+    DEFINE_PROP_UINT32("bth-st1", BesGpioState, route[1].status_off[1], -1),
+    DEFINE_PROP_UINT32("bth-st2", BesGpioState, route[1].status_off[2], -1),
 };
 
 static void bes_gpio_init(Object *obj)
@@ -338,7 +380,9 @@ static void bes_gpio_init(Object *obj)
                               name, 0x100);
         sysbus_init_mmio(sbd, &s->bank_mr[n]);
     }
-    sysbus_init_irq(sbd, &s->irq);
+    for (size_t i = 0; i < ARRAY_SIZE(s->route); i++) {
+        sysbus_init_irq(sbd, &s->route[i].irq);
+    }
     qdev_init_gpio_in(DEVICE(obj), bes_gpio_set_input, BES_GPIO_PINS);
     qdev_init_gpio_out(DEVICE(obj), s->out, BES_GPIO_PINS);
 }

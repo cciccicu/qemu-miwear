@@ -30,6 +30,9 @@
 
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-visit.h"
+#include "qapi/visitor.h"
+#include "hw/sensor/bes-input.h"
 #include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "qemu/units.h"
@@ -45,29 +48,25 @@
 #include "target/arm/multiprocessing.h"
 #include "hw/arm/boot.h"
 #include "hw/arm/bes_board.h"
+#include "hw/arm/bes_m55.h"
 #include "hw/misc/cw2215.h"
 #include "hw/misc/sgm41551.h"
 #include "hw/misc/bes_image.h"
 #include "hw/misc/bes_flash.h"
 #include "hw/misc/best1700_cmu.h"
 #include "hw/misc/bes_ispi.h"
+#include "hw/char/uws6121.h"
 #include "hw/misc/bes_psram.h"
 #include "hw/misc/bes_dma.h"
 #include "hw/misc/bes_btss.h"
-#include "hw/misc/vsi_vglite.h"
 #include "hw/misc/bes_i2c.h"
 #include "hw/i2c/i2c.h"
-#include "hw/misc/bes_stub.h"
+#include "hw/ssi/ssi.h"
+#include "hw/ssi/pl022.h"
 #include "hw/misc/bes_lcdc.h"
 #include "hw/misc/bes_gpio.h"
-#include "hw/misc/best1700_dsi.h"
 #include "hw/misc/best1700_bthrom.h"
 #include "hw/core/or-irq.h"
-#include "hw/core/split-irq.h"
-#include "hw/sd/sdhci.h"
-#include "hw/sd/sd.h"
-#include "system/blockdev.h"
-#include "system/block-backend.h"
 #include "monitor/qdev.h"
 #include "hw/core/irq.h"
 #include "hw/misc/unimp.h"
@@ -175,8 +174,10 @@
 #define BEST1700_DMA0_IRQ        37
 #define BEST1700_DMA1_IRQ        38
 #define BEST1700_DMA2_IRQ        39
-#define BEST1700_UART0_DMA_TX    5
-#define BEST1700_UART0_DMA_RX    4
+/* DMA0 pairs 4:5 and 6:7. P62 LTE uses the second PL011 to boot
+ * the modem, with Rx and Tx configured as 0xd00d and 0xc9c1. */
+#define BEST1700_UART_RX(n)      (4 + 2 * (n))
+#define BEST1700_UART_TX(n)      (5 + 2 * (n))
 
 /* 总线主设备（DMA 等）看到的 TCM：DTCM AXI 视图 0x21000000 = CPU
  * 0x20000000（4MB）、ITCM AXI 视图 0x21800000 = CPU 0x0（2MB），BSP
@@ -252,13 +253,14 @@ static const int best1700_bt_rx_irq[] = { 104, 105, 43, 119 };
  * bth_misc（256 字节块 0x7800 起 0x400 块，即 7.5MB 起 256KB）与
  * bth_factory（0x7C00 起 0x10 块）也在 8MB 内，按 GD25LQ64（C8-60-17）
  * 建模。镜像不由 AP 装载（AP 只装 cp 与 audio），真机由 BTH
- * 自行从这颗 NOR 启动；模拟器在系统复位时直接从镜像入口放 BTH 核运行。 */
+ * 自这颗 NOR 执行。AP 写 AON_CMU 0xB8 指向启动向量后才释放 BTH。
+ * 在上电时同时运行两核会让 BTH 的 .bss 初始化清掉 TEE 在
+ * 0x23020000..0x23040000 的临时栈（p62 实测 INVSTATE）。 */
 #define BEST1700_BTH_FLASH_CTRL_BASE 0x50140000
 #define BEST1700_BTH_FLASH_BASE  0x28000000
 #define BEST1700_BTH_FLASH_SIZE  0x00800000
 #define BEST1700_BTH_CODE_BASE   0x0C000000
 #define BEST1700_BTH_DATA_BASE   0x2C000000
-#define BEST1700_BTH_ENTRY       0x10       /* 镜像头后的入口跳板 */
 
 /* 两颗 M55 间的中断（MCU_CMU 0x90/0x94 各位，见 best1700_cmu.c）：
  * hal_m55c0_2_m55c1_best1700.o 两核版本的 rx_irq_id = {88, 89}、
@@ -354,141 +356,6 @@ static ARMv7MState *g_bth;      /* BTHC0，NULL = 无 sensor 镜像 */
 static DeviceState *g_aoncmu;
 static MemoryRegion g_periph, g_bth_periph;
 static DeviceState *g_irq26;
-static DeviceState *g_uart0;    /* 控制台，RX DMA 请求接 DMA0 */
-
-/*
- * IDAU：地址位 26 为安全别名（0x04xxxxxx ITCM、0x24xxxxxx SRAM、
- * 0x44xxxxxx 外设……，见各宏注释），IDAU 报安全；其余报非安全，由
- * SAU 决定。q63 TEE 的 SAU 只把 0x0–0x0FFFFFFF、0x101C0000–0x17FFFFFF、
- * 0x18200000–0xFFFFFFFF 等划为 NS（实测 SAU_RBAR/RLAR 写值），自身
- * 却在 0x041xxxxx 执行 ITCM 代码，靠 IDAU 的"更安全者优先"留在安全态；
- * 缺 IDAU 则取指即 SecureFault INVTRAN（实测）。PPB 豁免。
- */
-#define TYPE_BEST1700_IDAU "best1700-idau"
-
-static void best1700_idau_check(IDAUInterface *ii, uint32_t address,
-                                int *iregion, bool *exempt, bool *ns,
-                                bool *nsc)
-{
-    *iregion = address >> 26;
-    *exempt = (address & 0xeff00000) == 0xe0000000;
-    *ns = address >= 0x60000000 || !(address & BEST1700_S_ALIAS);
-    *nsc = false;
-}
-
-static void best1700_idau_class_init(ObjectClass *oc, const void *data)
-{
-    IDAU_INTERFACE_CLASS(oc)->check = best1700_idau_check;
-}
-
-static const TypeInfo best1700_idau_info = {
-    .name = TYPE_BEST1700_IDAU,
-    .parent = TYPE_OBJECT,
-    .class_init = best1700_idau_class_init,
-    .interfaces = (const InterfaceInfo[]) {
-        { TYPE_IDAU_INTERFACE },
-        { }
-    },
-};
-
-/*
- * Cortex-M55 实现定义寄存器 0xE001E000–0xE001EFFF（MSCR/PFCR/ITCMCR/
- * DTCMCR，ITGU/DTGU），QEMU 的 M55 未建模（读写落到 PPB 默认区）。
- * q63 TEE 的 tz_TGU_setup 读 ITGU_CFG/DTGU_CFG（+0x504/+0x604）：
- * 块大小 = 1 << (BLKSZ[3:0] + 5)，块数 = 1 << NUMBLKS[11:8]，要求
- * ITCM 0x130000–0x1A0000、DTCM 0x160000 起的块号不越界，否则断言
- * （"bit_offset <= block_num"，实测）。按 ITCM 2MB / DTCM 4MB、32KB
- * 块报：ITGU 64 块、DTGU 128 块，PRESENT（bit31）。其余为普通存储
- * （TGU 的安全划分 QEMU 不执行）。
- */
-#define BEST1700_M55_IMPDEF_BASE 0xE001E000
-#define M55_ITGU_CFG             0x504
-#define M55_DTGU_CFG             0x604
-#define M55_TGU_CFG(numblks)     (0x80000000u | ((numblks) << 8) | 10)
-
-static uint32_t g_m55_impdef[0x1000 / 4];
-
-/*
- * MPC（ARM SIE-200 存储保护控制器）寄存器：q63 TEE 的 mpc_arm_config
- * 读 BLK_CFG（+0x14，块大小 = 1 << (BLK_CFG + 5)）与 BLK_MAX（+0x10，
- * LUT 字数 - 1），要求所配区间的末块号 <= (BLK_MAX + 1) * 32，再经
- * CTRL（+0x00，bit8 = BLK_IDX 自增）/ BLK_IDX（+0x18）/ BLK_LUT（+0x1C）
- * 写入安全属性。实例地址取自 TEE 的 MPC 表（安全别名 0x4404xxxx–
- * 0x4406xxxx，每个 SYS RAM 1MB 块一个，另有 TCM/flash 等），实测。
- * 只存寄存器、不做访问过滤（QEMU 不执行这层安全划分）。报 32KB 块、
- * 128 个 LUT 字（每个 MPC 可覆盖 128MB），任何区间都放得下。
- */
-#define MPC_CTRL                 0x00
-#define MPC_BLK_MAX              0x10
-#define MPC_BLK_CFG              0x14
-#define MPC_BLK_IDX              0x18
-#define MPC_BLK_LUT              0x1C
-#define MPC_CTRL_AUTOINC         (1u << 8)
-#define MPC_LUT_WORDS            128
-
-typedef struct Best1700Mpc {
-    MemoryRegion mr;
-    uint32_t ctrl;
-    uint32_t idx;
-    uint32_t lut[MPC_LUT_WORDS];
-} Best1700Mpc;
-
-static uint64_t best1700_mpc_read(void *opaque, hwaddr offset, unsigned size)
-{
-    Best1700Mpc *m = opaque;
-    uint32_t v = 0;
-
-    switch (offset) {
-    case MPC_CTRL:
-        v = m->ctrl;
-        break;
-    case MPC_BLK_MAX:
-        v = MPC_LUT_WORDS - 1;
-        break;
-    case MPC_BLK_CFG:
-        v = 10;                         /* 32KB */
-        break;
-    case MPC_BLK_IDX:
-        v = m->idx;
-        break;
-    case MPC_BLK_LUT:
-        v = m->lut[m->idx % MPC_LUT_WORDS];
-        if (m->ctrl & MPC_CTRL_AUTOINC) {
-            m->idx++;
-        }
-        break;
-    }
-    return v;
-}
-
-static void best1700_mpc_write(void *opaque, hwaddr offset, uint64_t value,
-                               unsigned size)
-{
-    Best1700Mpc *m = opaque;
-
-    switch (offset) {
-    case MPC_CTRL:
-        m->ctrl = value;
-        break;
-    case MPC_BLK_IDX:
-        m->idx = value;
-        break;
-    case MPC_BLK_LUT:
-        m->lut[m->idx % MPC_LUT_WORDS] = value;
-        if (m->ctrl & MPC_CTRL_AUTOINC) {
-            m->idx++;
-        }
-        break;
-    }
-}
-
-static const MemoryRegionOps best1700_mpc_ops = {
-    .read = best1700_mpc_read,
-    .write = best1700_mpc_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .impl.min_access_size = 4,
-    .impl.max_access_size = 4,
-};
 
 static const uint32_t best1700_mpc_bases[] = {
     0x40042000, 0x40044000, 0x40046000, 0x4004C000, 0x4004E000, 0x40050000,
@@ -496,96 +363,6 @@ static const uint32_t best1700_mpc_bases[] = {
     0x4005A000, 0x4005C000, 0x4005E000, 0x40060000,
     0x40062000, 0x40064000, 0x40066000, 0x40068000,
 };
-
-static uint64_t best1700_m55_impdef_read(void *opaque, hwaddr offset,
-                                         unsigned size)
-{
-    switch (offset) {
-    case M55_ITGU_CFG:
-        return M55_TGU_CFG(6);
-    case M55_DTGU_CFG:
-        return M55_TGU_CFG(7);
-    default:
-        return g_m55_impdef[offset / 4];
-    }
-}
-
-static void best1700_m55_impdef_write(void *opaque, hwaddr offset,
-                                      uint64_t value, unsigned size)
-{
-    g_m55_impdef[offset / 4] = value;
-}
-
-static const MemoryRegionOps best1700_m55_impdef_ops = {
-    .read = best1700_m55_impdef_read,
-    .write = best1700_m55_impdef_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .impl.min_access_size = 4,
-    .impl.max_access_size = 4,
-};
-
-/*
- * DWT 周期计数器（0xE0001000，CTRL +0x0 / CYCCNT +0x4）：QEMU 的 M 核
- * 未建模 DWT（读落到 PPB 默认区为 0）。M55C1 的 vela_cp.bin 启动即以
- * CYCCNT 做忙等延时，读 0 则永远等不到（实测 PC 0x100bf4 轮询
- * 0xE0001004）。按 CPU 时钟由虚拟时间推出计数，写 CYCCNT 改基准；
- * CTRL 为普通存储（NOCYCCNT 位 25 读 0，即有周期计数器）。
- */
-typedef struct Best1700Dwt {
-    MemoryRegion mr;
-    uint32_t ctrl;
-    uint32_t base;              /* CYCCNT = cycles(now) + base */
-} Best1700Dwt;
-
-static uint32_t best1700_dwt_cycles(void)
-{
-    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
-                    BEST1700_SYSCLK_FRQ, NANOSECONDS_PER_SECOND);
-}
-
-static uint64_t best1700_dwt_read(void *opaque, hwaddr offset, unsigned size)
-{
-    Best1700Dwt *d = opaque;
-
-    switch (offset) {
-    case 0x0:
-        return d->ctrl;
-    case 0x4:
-        return best1700_dwt_cycles() + d->base;
-    default:
-        return 0;
-    }
-}
-
-static void best1700_dwt_write(void *opaque, hwaddr offset, uint64_t value,
-                               unsigned size)
-{
-    Best1700Dwt *d = opaque;
-
-    switch (offset) {
-    case 0x0:
-        d->ctrl = value;
-        break;
-    case 0x4:
-        d->base = value - best1700_dwt_cycles();
-        break;
-    }
-}
-
-static const MemoryRegionOps best1700_dwt_ops = {
-    .read = best1700_dwt_read,
-    .write = best1700_dwt_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .impl.min_access_size = 4,
-    .impl.max_access_size = 4,
-};
-
-static void best1700_dwt_init(ARMv7MState *armv7m, Best1700Dwt *d)
-{
-    memory_region_init_io(&d->mr, NULL, &best1700_dwt_ops, d,
-                          "best1700.dwt", 0x1000);
-    memory_region_add_subregion(&armv7m->container, 0xE0001000, &d->mr);
-}
 
 /* 外设挂进外设容器（容器同时出现在 NS 与安全别名地址） */
 static void best1700_map(SysBusDevice *sbd, int n, hwaddr addr)
@@ -653,12 +430,7 @@ static void best1700_reset(MachineState *ms)
 
     cpu_reset(CPU(g_cp->cpu));          /* M55C1 等 AP 放核 */
     if (g_bth) {
-        /* BTHC0 自 NOR 启动（见宏注释）：入口跳板，栈由复位处理自设 */
-        CPUARMState *benv = &g_bth->cpu->env;
-
-        cpu_reset(CPU(g_bth->cpu));
-        benv->regs[15] = BEST1700_BTH_CODE_BASE + BEST1700_BTH_ENTRY;
-        benv->thumb = true;
+        cpu_reset(CPU(g_bth->cpu));     /* BTHC0 also held at reset */
     }
     cpu_reset(CPU(armv7m->cpu));
     /* 真机 BL2 已使能 FPU/MVE（CPACR.CP10/CP11）；模拟器从 AP entry
@@ -730,16 +502,15 @@ static void best1700_preload_data(const BesImage *im, uint8_t *flash,
 }
 
 /* AON_CMU 放核/扣核（见 M55C1 宏注释）：向量表地址为本核视角 */
-static void best1700_cp_run(void *opaque, int n, int level)
+static void best1700_peer_run(void *opaque, int vtor, int level)
 {
-    ARMCPU *cpu = g_cp->cpu;
+    ARMCPU *cpu = opaque;
     uint64_t id = arm_cpu_mp_affinity(cpu);
 
-    if (level) {
-        cpu->init_svtor = BEST1700_CMU(g_aoncmu)->regs[
-            BEST1700_AONCMU_M55C1_VTOR / 4] & ~0x7fu;
+    if (level && cpu->power_state == PSCI_OFF) {
+        cpu->init_svtor = BEST1700_CMU(g_aoncmu)->regs[vtor / 4] & ~0x7fu;
         arm_set_cpu_on_and_reset(id);
-    } else if (cpu->power_state != PSCI_OFF) {
+    } else if (!level && cpu->power_state != PSCI_OFF) {
         arm_set_cpu_off(id);
     }
 }
@@ -748,8 +519,6 @@ static void best1700_cp_init(MachineState *machine, MemoryRegion *sysmem,
                              Clock *sysclk)
 {
     static MemoryRegion itcm, dtcm, view, bus, itcm_local, dtcm_local;
-    static MemoryRegion impdef;
-    static Best1700Dwt dwt;
     DeviceState *cp;
 
     memory_region_init_ram(&itcm, NULL, "best1700.m55c1_itcm",
@@ -783,11 +552,7 @@ static void best1700_cp_init(MachineState *machine, MemoryRegion *sysmem,
     object_property_set_link(OBJECT(cp), "memory", OBJECT(&view),
                              &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(cp), &error_fatal);
-    memory_region_init_io(&impdef, NULL, &best1700_m55_impdef_ops, NULL,
-                          "best1700.m55c1-impdef", 0x1000);
-    memory_region_add_subregion(&ARMV7M(cp)->container,
-                                BEST1700_M55_IMPDEF_BASE, &impdef);
-    best1700_dwt_init(ARMV7M(cp), &dwt);
+    bes_m55_system_regs(cp);
     g_cp = ARMV7M(cp);
 }
 
@@ -821,9 +586,45 @@ static uint32_t best1700_bth_flash_size(const char *image, gsize len)
     return (uint32_t)g_ascii_strtoull(p + strlen("FLASH_SIZE="), NULL, 0);
 }
 
-/* Detect BTH mask ROM revision from the veneer table at offset 0x830. */
+/* Identify the BTH mask ROM by entry points in the sensor image. */
 static uint32_t best1700_bth_rom_rev(const char *image, gsize len)
 {
+    /* P62 and P62 LTE permute the veneer order. Identify the API by
+     * its timer, delay and conversion targets, not the first veneer. */
+    unsigned int signature = 0;
+    gsize i;
+
+    for (i = 0; i + 8 <= len; i += 2) {
+        if (ldl_le_p(image + i) != 0xF000F85F) {
+            continue;
+        }
+        switch (ldl_le_p(image + i + 4) & ~1u) {
+        case 0x03002f88:
+            signature |= 1;
+            break;
+        case 0x03002fa0:
+            signature |= 2;
+            break;
+        case 0x03003174:
+            signature |= 4;
+            break;
+        case 0x03000530: /* memcpy */
+            signature |= 8;
+            break;
+        case 0x03002b70: /* hal_sys_timer_delay */
+            signature |= 16;
+            break;
+        case 0x03002d44: /* ms_to_ticks */
+            signature |= 32;
+            break;
+        }
+        if ((signature & 7) == 7) {
+            return BEST1700_ROM_P62_4;
+        }
+        if ((signature & 56) == 56) {
+            return BEST1700_ROM_P62_3;
+        }
+    }
     if (len >= 0x838 && ldl_le_p(image + 0x830) == 0xF000F85F) {
         uint32_t target = ldl_le_p(image + 0x834) & ~1u;
         if (target == 0x03003044) {
@@ -861,12 +662,17 @@ static uint32_t best1700_bth_unmapped_veneers(const char *image, gsize len,
     return missing;
 }
 
+/* BTH hal_spi table (0x2c004190 / 0x0c004190): SPI0, SPILCD, SPI1 */
+static const uint32_t bth_spi_bases[] = {
+    0x50009000, 0x50010000, 0x50011000,
+};
+
 /* BTHC0 与它的 NOR（见宏注释）；无 sensor 镜像则都不建 */
 static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
-                              Clock *sysclk, const BesBoard *board)
+                              Clock *sysclk, const BesBoard *board,
+                              SSIBus **spi_bus)
 {
-    static MemoryRegion window, view, bus, code, data, impdef;
-    static Best1700Dwt dwt;
+    static MemoryRegion window, view, bus_alias, code, data;
     g_autofree char *path = bes_machine_sensor_image(machine);
     g_autofree char *image = NULL;
     gsize len;
@@ -918,9 +724,9 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
 
     /* 本核视图：总线 + flash 的取指/数据别名 */
     memory_region_init(&view, NULL, "best1700.bthc0", 0x100000000ULL);
-    memory_region_init_alias(&bus, NULL, "best1700.bthc0_bus", sysmem, 0,
+    memory_region_init_alias(&bus_alias, NULL, "best1700.bthc0_bus", sysmem, 0,
                              0x100000000ULL);
-    memory_region_add_subregion_overlap(&view, 0, &bus, 0);
+    memory_region_add_subregion_overlap(&view, 0, &bus_alias, 0);
     memory_region_init_alias(&code, NULL, "best1700.bth_flash_code", storage,
                              0, flash_size);
     memory_region_add_subregion_overlap(&view, BEST1700_BTH_CODE_BASE, &code,
@@ -950,16 +756,13 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
     qdev_prop_set_uint32(bth, "num-irq", BEST1700_NUM_IRQ);
     qdev_prop_set_uint8(bth, "num-prio-bits", BEST1700_NUM_PRIO_BITS);
     qdev_prop_set_string(bth, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m55"));
+    qdev_prop_set_bit(bth, "start-powered-off", true);
     qdev_connect_clock_in(bth, "cpuclk", sysclk);
     qdev_connect_clock_in(bth, "refclk", sysclk);
     object_property_set_link(OBJECT(bth), "memory", OBJECT(&view),
                              &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(bth), &error_fatal);
-    memory_region_init_io(&impdef, NULL, &best1700_m55_impdef_ops, NULL,
-                          "best1700.bthc0-impdef", 0x1000);
-    memory_region_add_subregion(&ARMV7M(bth)->container,
-                                BEST1700_M55_IMPDEF_BASE, &impdef);
-    best1700_dwt_init(ARMV7M(bth), &dwt);
+    bes_m55_system_regs(bth);
     g_bth = ARMV7M(bth);
 
     /* BTH 的 SP804 ×3：sensor 的 hal_timer_setup 自 RAM 表（0x230034e0）
@@ -1013,11 +816,15 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
             best1700_map(SYS_BUS_DEVICE(i2c), 0, bases[i]);
             sysbus_connect_irq(SYS_BUS_DEVICE(i2c), 0,
                                qdev_get_gpio_in(bth, 39 + i));
-            if (board->sensor_switch.type && board->sensor_switch.bus == i) {
-                I2CBus *bus = I2C_BUS(qdev_get_child_bus(i2c, "i2c"));
+            for (size_t j = 0; j < ARRAY_SIZE(board->sensor_i2c); j++) {
+                const BesBoardI2C *peripheral = &board->sensor_i2c[j];
 
-                i2c_slave_create_simple(bus, board->sensor_switch.type,
-                                        board->sensor_switch.addr);
+                if (peripheral->type && peripheral->bus == i) {
+                    I2CBus *bus = I2C_BUS(qdev_get_child_bus(i2c, "i2c"));
+
+                    i2c_slave_create_simple(bus, peripheral->type,
+                                            peripheral->addr);
+                }
             }
         }
     }
@@ -1044,19 +851,13 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
                                qdev_get_gpio_in(bth, buarts[i].irq));
         }
     }
-    /* BTH hal_spi table (0x2c004190 / 0x0c004190): SPI0, SPILCD, SPI1 */
-    {
-        static const uint32_t bspis[] = {
-            0x50009000, 0x50010000, 0x50011000,
-        };
-        int i;
+    for (size_t i = 0; i < ARRAY_SIZE(bth_spi_bases); i++) {
+        DeviceState *spi = qdev_new(TYPE_PL022);
 
-        for (i = 0; i < ARRAY_SIZE(bspis); i++) {
-            DeviceState *spi = qdev_new("pl022");
-
-            sysbus_realize_and_unref(SYS_BUS_DEVICE(spi), &error_fatal);
-            best1700_map(SYS_BUS_DEVICE(spi), 0, bspis[i]);
-        }
+        qdev_prop_set_bit(spi, "bes-ssp", true);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(spi), &error_fatal);
+        best1700_map(SYS_BUS_DEVICE(spi), 0, bth_spi_bases[i]);
+        spi_bus[i] = PL022(spi)->ssi;
     }
     info_report("best1700: sensor hub %s (%zu bytes) in the BTH flash",
                 path, (size_t)len);
@@ -1069,8 +870,11 @@ static void best1700_init(MachineState *machine, BesImage *img,
     MemoryRegion *sysmem = get_system_memory();
     static MemoryRegion flash, flash_cached, flash_nc, sram, ramx;
     static MemoryRegion psram, psram_nc, sram_s, bth_ram, aon_ram;
-    Clock *sysclk;
+    Clock *sysclk, *uartclk;
     DeviceState *armv7m;
+    DeviceState *dma_uart[2];
+    SSIBus *bth_spi[ARRAY_SIZE(bth_spi_bases)] = { 0 };
+    Chardev *modem = NULL;
     I2CSlave *gauge = NULL;
     DeviceState *charger = NULL;
 
@@ -1079,34 +883,13 @@ static void best1700_init(MachineState *machine, BesImage *img,
 
     sysclk = clock_new(OBJECT(machine), "SYSCLK");
     clock_set_hz(sysclk, BEST1700_SYSCLK_FRQ);
+    /* The AP programs UART1 for 115200 with divisor 13+1/64,
+     * UART0 for 921600 with 1+40/64. Both use the 24 MHz source. */
+    uartclk = clock_new(OBJECT(machine), "UARTCLK");
+    clock_set_hz(uartclk, 24000000);
 
-    /* ---- CPU + NVIC + SysTick ---- */
-    armv7m = qdev_new(TYPE_ARMV7M);
-    object_property_add_child(OBJECT(machine), "armv7m", OBJECT(armv7m));
-    qdev_prop_set_uint32(armv7m, "num-irq", BEST1700_NUM_IRQ);
-    qdev_prop_set_uint8(armv7m, "num-prio-bits", BEST1700_NUM_PRIO_BITS);
-    qdev_prop_set_string(armv7m, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m55"));
-    qdev_connect_clock_in(armv7m, "cpuclk", sysclk);
-    qdev_connect_clock_in(armv7m, "refclk", sysclk);
-    object_property_set_link(OBJECT(armv7m), "memory",
-                             OBJECT(sysmem), &error_fatal);
-    object_property_set_link(OBJECT(armv7m), "idau",
-                             object_new_with_props(TYPE_BEST1700_IDAU,
-                                                   OBJECT(machine), "idau",
-                                                   &error_fatal, NULL),
-                             &error_fatal);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(armv7m), &error_fatal);
-    {
-        static MemoryRegion impdef;
-
-        static Best1700Dwt dwt;
-
-        memory_region_init_io(&impdef, NULL, &best1700_m55_impdef_ops, NULL,
-                              "best1700.m55-impdef", 0x1000);
-        memory_region_add_subregion(&ARMV7M(armv7m)->container,
-                                    BEST1700_M55_IMPDEF_BASE, &impdef);
-        best1700_dwt_init(ARMV7M(armv7m), &dwt);
-    }
+    armv7m = bes_m55_create(machine, sysmem, sysclk, sysclk,
+                              BEST1700_NUM_IRQ, TYPE_BEST1700_IDAU);
 
     /* ---- flash：bes_flash 设备持有存储后端，XIP/cached/NC 三别名共享 ----
      * 真机同一物理 flash 有多个总线窗口，固件经不同窗口访问代码与
@@ -1121,10 +904,12 @@ static void best1700_init(MachineState *machine, BesImage *img,
         uint32_t flash_nc_start = g_img->nc_base - g_img->ota_code_offset;
 
         qdev_prop_set_uint32(fc, "size", g_img->flash_size);
-        /* 双片（FLASH_DUAL_CHIP=1）共 FLASH_SIZE=0x2000000，每片 16MB：
-         * GD25LQ128（C8-60-18）。TEE bes_chip_flash_init 按 ID 容量字节
-         * 算总大小并与 FLASH_SIZE 比对，8MB 片报不符即断言（实测）。 */
-        qdev_prop_set_uint32(fc, "jedec-id", 0xC86018);
+        /* Dual GD25LQ dies. The guest derives the end of writable
+         * partitions from the per-die JEDEC capacity, including /sst.
+         * A P62 has 2 x 8 MiB, Q63 has 2 x 16 MiB. */
+        qdev_prop_set_uint32(fc, "jedec-id",
+                             g_img->flash_size == 16 * MiB ?
+                             0xc86017 : 0xc86018);
         if (bms->flash_image) {
             qdev_prop_set_string(fc, "image", bms->flash_image);
         }
@@ -1275,7 +1060,7 @@ static void best1700_init(MachineState *machine, BesImage *img,
                          BEST1700_PERIPH_BASE);
     best1700_periph_init(sysmem, &g_bth_periph, "best1700.bth_periph",
                          BEST1700_BTH_PERIPH_BASE);
-    best1700_bth_init(machine, sysmem, sysclk, board);
+    best1700_bth_init(machine, sysmem, sysclk, board, bth_spi);
 
     /* BTH Watchdog @0x50001000 (absorb pet/reload writes without unimp overhead) */
     {
@@ -1295,7 +1080,7 @@ static void best1700_init(MachineState *machine, BesImage *img,
         qdev_prop_set_uint64(psramc, "psram-ptr", (uint64_t)(uintptr_t)
                              memory_region_get_ram_ptr(&psram));
         qdev_prop_set_uint32(psramc, "psram-size", BEST1700_PSRAM_SIZE);
-        qdev_prop_set_bit(psramc, "v6", true);
+        qdev_prop_set_uint32(psramc, "version", 6);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(psramc), &error_fatal);
         best1700_map(SYS_BUS_DEVICE(psramc), 0, BEST1700_PSRAM_PHY_BASE);
         best1700_map(SYS_BUS_DEVICE(psramc), 1, BEST1700_PSRAM_MC_BASE);
@@ -1340,14 +1125,18 @@ static void best1700_init(MachineState *machine, BesImage *img,
             DeviceState *uart = qdev_new("pl011");
             Chardev *chr = serial_hd(i);
 
+            if (i == 1 && board->modem.enable) {
+                modem = uws6121_create(bms->modem_nor, &error_fatal);
+                chr = modem;
+            }
             if (chr) {
                 qdev_prop_set_chr(uart, "chardev", chr);
             }
-            qdev_connect_clock_in(uart, "clk", sysclk);
+            qdev_connect_clock_in(uart, "clk", uartclk);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
             best1700_map(SYS_BUS_DEVICE(uart), 0, uarts[i].base);
-            if (uarts[i].base == BEST1700_UART0_BASE) {
-                g_uart0 = uart;
+            if (i < ARRAY_SIZE(dma_uart)) {
+                dma_uart[i] = uart;
             }
             sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
                                uarts[i].irq == BEST1700_EMMC_IRQ ?
@@ -1404,9 +1193,14 @@ static void best1700_init(MachineState *machine, BesImage *img,
         if (board->charger.type) {
             I2CBus *bus = ap_i2c_bus[board->charger.bus];
 
-            charger = DEVICE(i2c_slave_create_simple(bus,
-                                                     board->charger.type,
-                                                     board->charger.addr));
+            I2CSlave *ic = i2c_slave_new(board->charger.type,
+                                          board->charger.addr);
+
+            charger = DEVICE(ic);
+            if (board->charger.part_no) {
+                qdev_prop_set_uint8(charger, "part-no", board->charger.part_no);
+            }
+            i2c_slave_realize_and_unref(ic, bus, &error_fatal);
         }
     }
 
@@ -1415,6 +1209,10 @@ static void best1700_init(MachineState *machine, BesImage *img,
     {
         static const uint32_t en[] = { 0x0FC, 0x1A4, 0x1C8 };
         static const uint32_t st[] = { 0x108, 0x1A8, 0x1CC };
+        /* The sensor hub uses distinct PSC masks. See the BTH tables
+         * at 0x2c21ade4 (status) and 0x2c21adf0 (enable) on P62 LTE. */
+        static const uint32_t bth_en[] = { 0x12c, 0x1b4, 0x1d8 };
+        static const uint32_t bth_st[] = { 0x138, 0x1b8, 0x1dc };
         int i;
 
         qdev_prop_set_uint32(gpio, "psc-size", 0x200);
@@ -1424,6 +1222,13 @@ static void best1700_init(MachineState *machine, BesImage *img,
 
             qdev_prop_set_uint32(gpio, pe, en[i]);
             qdev_prop_set_uint32(gpio, ps, st[i]);
+            if (g_bth) {
+                g_autofree char *be = g_strdup_printf("bth-en%d", i);
+                g_autofree char *bs = g_strdup_printf("bth-st%d", i);
+
+                qdev_prop_set_uint32(gpio, be, bth_en[i]);
+                qdev_prop_set_uint32(gpio, bs, bth_st[i]);
+            }
         }
         sysbus_realize_and_unref(SYS_BUS_DEVICE(gpio), &error_fatal);
         best1700_map(SYS_BUS_DEVICE(gpio), 0, BEST1700_GPIO0_BASE);
@@ -1432,169 +1237,54 @@ static void best1700_init(MachineState *machine, BesImage *img,
         best1700_map(SYS_BUS_DEVICE(gpio), 3, BEST1700_PSC_BASE);
         sysbus_connect_irq(SYS_BUS_DEVICE(gpio), 0,
                            qdev_get_gpio_in(armv7m, BEST1700_GPIO_IRQ));
+        if (g_bth) {
+            sysbus_connect_irq(SYS_BUS_DEVICE(gpio), 1,
+                qdev_get_gpio_in(DEVICE(g_bth), BEST1700_GPIO_IRQ));
+        }
+    }
+
+    if (g_bth && board->imu.type) {
+        SSIBus *bus = bth_spi[board->imu.bus];
+        DeviceState *imu = ssi_create_peripheral(bus, board->imu.type);
+
+        qdev_connect_gpio_out(gpio, board->imu.cs_gpio,
+                              qdev_get_gpio_in_named(imu, SSI_GPIO_CS, 0));
+        qdev_connect_gpio_out(imu, 0,
+                              qdev_get_gpio_in(gpio, board->imu.irq_gpio));
     }
 
     /* 板上的触摸控制器：报点坐标系 = 面板尺寸，中断脚接 GPIO */
-    DeviceState *touch = NULL;
-    if (board->touch.type) {
-        I2CSlave *tp = i2c_slave_new(board->touch.type,
-                                     board->touch.addr);
+    DeviceState *lcdc = board->panel_width ? qdev_new(TYPE_BES_LCDC) : NULL;
 
-        touch = DEVICE(tp);
-        qdev_prop_set_uint32(DEVICE(tp), "width", board->panel_width);
-        qdev_prop_set_uint32(DEVICE(tp), "height", board->panel_height);
-        if (object_property_find(OBJECT(tp), "part-no") &&
-            board->touch.part_no) {
-            qdev_prop_set_uint32(DEVICE(tp), "part-no", board->touch.part_no);
-        }
-        if (object_property_find(OBJECT(tp), "fw-version") &&
-            board->touch.fw_version) {
-            qdev_prop_set_uint32(DEVICE(tp), "fw-version",
-                                 board->touch.fw_version);
-        }
-        if (object_property_find(OBJECT(tp), "hyn92xx")) {
-            qdev_prop_set_bit(DEVICE(tp), "hyn92xx", board->touch.hyn92xx);
-        }
-        i2c_slave_realize_and_unref(tp, ap_i2c_bus[board->touch.bus],
-                                    &error_fatal);
-        if (board->touch.irq_gpio >= 0) {
-            qdev_connect_gpio_out_named(DEVICE(tp), "irq", 0,
-                                        qdev_get_gpio_in(gpio,
-                                                    board->touch.irq_gpio));
-        }
-        if (board->touch.reset_gpio >= 0 &&
-            board->touch.reset_gpio < BEST1700_PMU_GPIO_FIRST &&
-            qdev_get_gpio_in_named(DEVICE(tp), "reset", 0)) {
-            qdev_connect_gpio_out(gpio, board->touch.reset_gpio,
-                                  qdev_get_gpio_in_named(DEVICE(tp),
-                                                         "reset", 0));
-        }
-    }
-
-    /* 板上的 NFC 控制器：数据就绪脚入、VEN 脚出 */
-    if (board->nfc.type) {
-        I2CSlave *nfc = i2c_slave_new(board->nfc.type, board->nfc.addr);
-
-        if (board->nfc_rom_version) {
-            qdev_prop_set_uint32(DEVICE(nfc), "hw-major",
-                                 board->nfc_rom_version);
-        }
-        if (board->nfc_fw_version) {
-            qdev_prop_set_uint32(DEVICE(nfc), "fw-version",
-                                 board->nfc_fw_version);
-        }
-        i2c_slave_realize_and_unref(nfc, ap_i2c_bus[board->nfc.bus],
-                                    &error_fatal);
-        qdev_connect_gpio_out_named(DEVICE(nfc), "data-ready", 0,
-                                    qdev_get_gpio_in(gpio,
-                                                     board->nfc.irq_gpio));
-        if (board->nfc_ven_gpio >= 0 &&
-            board->nfc_ven_gpio < BEST1700_PMU_GPIO_FIRST) {
-            qdev_connect_gpio_out(gpio, board->nfc_ven_gpio,
-                                  qdev_get_gpio_in_named(DEVICE(nfc),
-                                                         "ven", 0));
-        }
-    }
+    bes_board_panel_devices(board, ap_i2c_bus, gpio, lcdc,
+                           BEST1700_PMU_GPIO_FIRST, NULL, 0);
 
     /* ---- 显示：LCDC + DSI0（见宏注释），面板尺寸来自板级 profile ---- */
-    if (board->panel_width) {
-        DeviceState *lcdc = qdev_new(TYPE_BES_LCDC);
-        DeviceState *dsi = qdev_new(TYPE_BEST1700_DSI);
-        DeviceState *te_split = qdev_new(TYPE_SPLIT_IRQ);
-        int te_gpio = board->lcd_te_gpio >= 0 ? board->lcd_te_gpio :
-                                                BEST1700_LCD_TE_GPIO;
+    if (lcdc) {
+        int te = board->lcd_te_gpio >= 0 ? board->lcd_te_gpio :
+                                           BEST1700_LCD_TE_GPIO;
 
-        qdev_set_id(lcdc, g_strdup("best1700-lcdc"), &error_fatal);
-        qdev_set_id(dsi, g_strdup("best1700-dsi"), &error_fatal);
-        qdev_prop_set_uint32(lcdc, "panel-width", board->panel_width);
-        qdev_prop_set_uint32(lcdc, "panel-height", board->panel_height);
-        qdev_prop_set_uint32(lcdc, "panel-x-offset", board->panel_x_offset);
-        qdev_prop_set_uint32(lcdc, "panel-y-offset", board->panel_y_offset);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(lcdc), &error_fatal);
-        best1700_map(SYS_BUS_DEVICE(lcdc), 0, BEST1700_LCDC_BASE);
-        sysbus_connect_irq(SYS_BUS_DEVICE(lcdc), 0,
-                           qdev_get_gpio_in(armv7m, BEST1700_LCDC_IRQ));
-
-        object_property_set_link(OBJECT(dsi), "panel", OBJECT(lcdc),
-                                 &error_fatal);
-        if (board->dsi_panel_id) {
-            qdev_prop_set_uint32(dsi, "panel-id", board->dsi_panel_id);
-        }
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(dsi), &error_fatal);
-        best1700_map(SYS_BUS_DEVICE(dsi), 0, BEST1700_DSI0_BASE);
-        sysbus_connect_irq(SYS_BUS_DEVICE(dsi), 0,
-                           qdev_get_gpio_in(armv7m, BEST1700_DSI0_IRQ));
-        /* 面板 TE 既到 GPIO 47，也到 DSI0：AP 的显示线程在 DSI0 中断里
-         * 等 TE（lcdc_wait_frame_done 的信号量由 DSI0 中断处理 post） */
-        qdev_prop_set_uint32(te_split, "num-lines", 2);
-        qdev_realize_and_unref(te_split, NULL, &error_fatal);
-        qdev_connect_gpio_out(te_split, 0, qdev_get_gpio_in(gpio, te_gpio));
-        qdev_connect_gpio_out(te_split, 1,
-                              qdev_get_gpio_in_named(dsi, "te", 0));
-        qdev_connect_gpio_out_named(lcdc, "te", 0,
-                                    qdev_get_gpio_in(te_split, 0));
-        if (touch && object_property_find(OBJECT(touch), "lcdc")) {
-            object_property_set_link(OBJECT(touch), "lcdc", OBJECT(lcdc),
-                                     &error_fatal);
-        }
+        bes_m55_display(machine, board, lcdc, &g_periph,
+                        BEST1700_LCDC_BASE - BEST1700_PERIPH_BASE,
+                        BEST1700_DSI0_BASE - BEST1700_PERIPH_BASE,
+                        qdev_get_gpio_in(armv7m, BEST1700_LCDC_IRQ),
+                        qdev_get_gpio_in(armv7m, BEST1700_DSI0_IRQ),
+                        qdev_get_gpio_in(gpio, te));
     }
 
     /* ---- GPU（见宏注释） ---- */
     {
         static MemoryRegion gpu_ram;
-        DeviceState *gpu = qdev_new(TYPE_VSI_VGLITE);
 
         memory_region_init_ram(&gpu_ram, NULL, "best1700.gpu_ram",
                                BEST1700_GPU_RAM_SIZE, &error_fatal);
         memory_region_add_subregion(sysmem, BEST1700_GPU_RAM_BASE, &gpu_ram);
-        qdev_prop_set_uint32(gpu, "chip-cid", 0x420);
-        object_property_set_link(OBJECT(gpu), "downstream", OBJECT(sysmem),
-                                 &error_fatal);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(gpu), &error_fatal);
-        best1700_map(SYS_BUS_DEVICE(gpu), 0, BEST1700_GPU_BASE);
-        sysbus_connect_irq(SYS_BUS_DEVICE(gpu), 0,
-                           qdev_get_gpio_in(armv7m, BEST1700_GPU_IRQ));
+        bes_m55_gpu(&g_periph, BEST1700_GPU_BASE - BEST1700_PERIPH_BASE,
+                    sysmem, qdev_get_gpio_in(armv7m, BEST1700_GPU_IRQ), 0x2002, 0x420);
     }
 
-    /* ---- eMMC 主控 + 卡（见宏注释） ---- */
-    {
-        DeviceState *sdhci = qdev_new(TYPE_SYSBUS_SDHCI);
-        DeviceState *vendor = qdev_new(TYPE_BES_STUB);
-        DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
-
-        qdev_prop_set_uint8(sdhci, "sd-spec-version", 3);
-        /* QEMU 默认能力 + 8 位总线（eMMC） */
-        qdev_prop_set_uint64(sdhci, "capareg", 0x057834b4 | (1 << 18));
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(sdhci), &error_fatal);
-        memory_region_add_subregion_overlap(&g_periph,
-            BEST1700_EMMC_BASE - BEST1700_PERIPH_BASE,
-            sysbus_mmio_get_region(SYS_BUS_DEVICE(sdhci), 0), 1);
-        sysbus_connect_irq(SYS_BUS_DEVICE(sdhci), 0,
-                           qdev_get_gpio_in(g_irq26, 1));
-
-        qdev_prop_set_string(vendor, "tag", "emmc.vendor");
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(vendor), &error_fatal);
-        memory_region_add_subregion_overlap(&g_periph,
-            BEST1700_EMMC_BASE - BEST1700_PERIPH_BASE,
-            sysbus_mmio_get_region(SYS_BUS_DEVICE(vendor), 0), 0);
-
-        if (dinfo) {
-            DeviceState *card = qdev_new(TYPE_EMMC);
-
-            /* q63 的 BES mmc 核心取 CID 序列号低 16 位作 RCA，NuttX
-             * mmcsd 重新枚举时固定用 RCA 1，之后 BES 层仍以旧 RCA 发
-             * CMD13（实测）；序列号低 16 位取 1 使两者一致。 */
-            qdev_prop_set_uint32(card, "serial", 0x17000001);
-
-            qdev_prop_set_drive_err(card, "drive", blk_by_legacy_dinfo(dinfo),
-                                    &error_fatal);
-            qdev_realize_and_unref(card, qdev_get_child_bus(sdhci, "sd-bus"),
-                                   &error_fatal);
-        } else {
-            warn_report("best1700: no eMMC (-drive if=sd,index=0,file=...; "
-                        "build one with emu/mkemmc.py)");
-        }
-    }
+    bes_m55_emmc(&g_periph, BEST1700_EMMC_BASE - BEST1700_PERIPH_BASE,
+                 qdev_get_gpio_in(g_irq26, 1), 0x17000001, 0);
 
     /* ---- 通用 DMA（见宏注释） ---- */
     {
@@ -1618,22 +1308,21 @@ static void best1700_init(MachineState *machine, BesImage *img,
             sysbus_connect_irq(SYS_BUS_DEVICE(dma[i]), 0,
                                qdev_get_gpio_in(armv7m, dmas[i].irq));
         }
-        qemu_irq_raise(qdev_get_gpio_in_named(dma[0], "dma-req",
-                                              BEST1700_UART0_DMA_TX));
-        qdev_connect_gpio_out_named(g_uart0, "dma-rx", 0,
-            qdev_get_gpio_in_named(dma[0], "dma-req", BEST1700_UART0_DMA_RX));
+        for (i = 0; i < ARRAY_SIZE(dma_uart); i++) {
+            qemu_irq_raise(qdev_get_gpio_in_named(dma[0], "dma-req",
+                                                  BEST1700_UART_TX(i)));
+            qdev_connect_gpio_out_named(dma_uart[i], "dma-rx", 0,
+                qdev_get_gpio_in_named(dma[0], "dma-req", BEST1700_UART_RX(i)));
+        }
     }
 
     /* ---- MPC 寄存器（见 best1700_mpc_read 前注释） ---- */
     {
-        static Best1700Mpc mpcs[ARRAY_SIZE(best1700_mpc_bases)];
         int i;
 
-        for (i = 0; i < ARRAY_SIZE(mpcs); i++) {
-            memory_region_init_io(&mpcs[i].mr, NULL, &best1700_mpc_ops,
-                                  &mpcs[i], "best1700.mpc", 0x1000);
-            memory_region_add_subregion(&g_periph, best1700_mpc_bases[i] -
-                                        BEST1700_PERIPH_BASE, &mpcs[i].mr);
+        for (i = 0; i < ARRAY_SIZE(best1700_mpc_bases); i++) {
+            bes_m55_add_mpc(&g_periph, best1700_mpc_bases[i] -
+                            BEST1700_PERIPH_BASE);
         }
     }
 
@@ -1672,8 +1361,13 @@ static void best1700_init(MachineState *machine, BesImage *img,
                                     qdev_get_gpio_in(armv7m, 74));
         g_aoncmu = aoncmu;
         qdev_connect_gpio_out_named(aoncmu, "cpu-run", 0,
-                                    qemu_allocate_irq(best1700_cp_run,
-                                                      NULL, 0));
+            qemu_allocate_irq(best1700_peer_run, g_cp->cpu,
+                              BEST1700_AONCMU_M55C1_VTOR));
+        if (g_bth) {
+            qdev_connect_gpio_out_named(aoncmu, "bth-run", 0,
+                qemu_allocate_irq(best1700_peer_run, g_bth->cpu,
+                                  BEST1700_AONCMU_BTHC0_VTOR));
+        }
 
         /* BTH_CMU 的 intersys 半边（见 best1700_cmu.c）：组 0/1 为 M55C0
          * 通道 0/1，组 2/3 为 M55C1 通道 0/1。M55 两核的 NVIC 号相同：
@@ -1705,6 +1399,7 @@ static void best1700_init(MachineState *machine, BesImage *img,
         memory_region_init_ram(&bt_ram, NULL, "best1700.bt_ram",
                                BEST1700_BT_RAM_SIZE, &error_fatal);
         memory_region_add_subregion(sysmem, BEST1700_BT_RAM_BASE, &bt_ram);
+        object_property_add_child(OBJECT(machine), "btss", OBJECT(btss));
         object_property_set_link(OBJECT(btss), "downstream", OBJECT(sysmem),
                                  &error_fatal);
         qdev_prop_set_uint32(btss, "shared-table", BEST1700_BT_MBOX_TABLE);
@@ -1740,46 +1435,20 @@ static void best1700_init(MachineState *machine, BesImage *img,
 
     /* ---- ISPI 主控 @0x4000A000（q63 实证，见上方宏注释） ---- */
     DeviceState *ispi = qdev_new(TYPE_BES_ISPI);
-    {
-        bool gpadc_wired = false;
-        int i;
-
-        for (i = 0; i < ARRAY_SIZE(board->gpadc_mv); i++) {
-            gpadc_wired |= board->gpadc_mv[i] != 0;
-        }
-        for (i = 0; gpadc_wired && i < ARRAY_SIZE(board->gpadc_mv); i++) {
-            g_autofree char *prop = g_strdup_printf("gpadc-ch%d-mv", i);
-
-            qdev_prop_set_uint32(ispi, prop, board->gpadc_mv[i]);
-        }
-    }
-
+    bes_m55_gpadc(board, ispi);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(ispi), &error_fatal);
     best1700_map(SYS_BUS_DEVICE(ispi), 0, BEST1700_ISPI_BASE);
     qdev_connect_gpio_out_named(ispi, "pmu-irq", 0,
                                 qdev_get_gpio_in(armv7m, BEST1700_PMU_IRQ));
 
-    /* 板上的按键：宿主按键 → GPIO 输入；99 号起是 PMU GPIO（经 ISPI） */
-    {
-        DeviceState *keys = bes_board_create_keys(board);
-        int n;
-
-        for (n = 0; keys && n < BES_BOARD_MAX_KEYS && board->keys[n].name;
-             n++) {
-            int pin = board->keys[n].gpio;
-            qemu_irq dst;
-
-            if (pin == 164) {
-                dst = qdev_get_gpio_in_named(ispi, "pwr-key", 0);
-            } else if (pin >= BEST1700_PMU_GPIO_FIRST) {
-                dst = qdev_get_gpio_in_named(ispi, "pmu-gpio",
-                                             pin - BEST1700_PMU_GPIO_FIRST);
-            } else {
-                dst = qdev_get_gpio_in(gpio, pin);
-            }
-            qdev_connect_gpio_out_named(keys, "key", n, dst);
-        }
+    if (modem) {
+        qdev_connect_gpio_out_named(ispi, "pmu-gpio-out",
+            board->modem.enable - BEST1700_PMU_GPIO_FIRST,
+            uws6121_input(modem, UWS6121_ENABLE));
+        qdev_connect_gpio_out(gpio, board->modem.pbint,
+                              uws6121_input(modem, UWS6121_PBINT));
     }
+    bes_m55_keys(board, gpio, ispi, BEST1700_PMU_GPIO_FIRST, 164);
 
     /* 电池：电量计与插入检测脚 */
     {
@@ -1804,6 +1473,13 @@ static void best1700_init(MachineState *machine, BesImage *img,
         }
         bes_machine_attach_battery(machine, &links);
     }
+    if (g_bth && board->imu.type) {
+        bms->mag_input = object_resolve_type_unambiguous("ak09919c", &error_fatal);
+        bms->baro_input = object_resolve_type_unambiguous("dps310", &error_fatal);
+        bms->light_input = object_resolve_type_unambiguous("hx322x", &error_fatal);
+        bes_motion_init(machine, object_resolve_type_unambiguous("bmi270",
+                                                                 &error_fatal));
+    }
 
     /*
      * 其余外设：一律不挂（落到上面的 unimp 兜底）。查实地址/型号/中断
@@ -1822,7 +1498,6 @@ static const BesSoc best1700_soc = {
 
 static void best1700_register(void)
 {
-    type_register_static(&best1700_idau_info);
     bes_soc_register(&best1700_soc);
 }
 

@@ -45,6 +45,8 @@ struct BesPmuState {
     uint16_t regs[BES_ISPI_DEVS][BES_ISPI_PAGES][256];
     uint32_t gpadc_mv[8];       /* GPADC channel inputs (mV), properties */
     uint32_t gpadc_uv[8];       /* the inputs in uV, settable at run time */
+    int64_t rcosc_ready_ns;     /* End of 1502X RCOSC calibration */
+    time_t rtc_delta;           /* battery-backed: retained across reset */
     uint32_t chip_id;           /* PMU reg 0: CHIPID[15:4] | REVID[3:0] */
     bool pwrkey_irq;            /* 0x5E is the power key event register */
     bool pwrkey_pressed;

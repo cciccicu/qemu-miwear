@@ -312,9 +312,11 @@ static const RomEntry *bthrom_entries_for_rev(uint32_t rom_rev, size_t *count)
     case 2:
         *count = ARRAY_SIZE(rom_entries_v2);
         return rom_entries_v2;
+    case BEST1700_ROM_P62_4:
     case 3:
         *count = ARRAY_SIZE(rom_entries_v3);
         return rom_entries_v3;
+    case BEST1700_ROM_P62_3:
     default:
         *count = ARRAY_SIZE(rom_entries);
         return rom_entries;
@@ -327,6 +329,51 @@ static const RomEntry *bthrom_entries(const Best1700BthRomState *s,
     return bthrom_entries_for_rev(s->rom_rev, count);
 }
 
+/*
+ * P62 and P62 LTE 4.x use the same BTH ROM API as v3,
+ * with three relocated sections. Keep one definition per operation.
+ * The two absent entries must stay unmapped (UDF). In particular the
+ * system timer lives at 0x03002f88; 0x03002fb4 is now the delay call.
+ */
+static uint32_t bthrom_addr(uint32_t rev, const RomEntry *e)
+{
+    if (rev == BEST1700_ROM_P62_3) {
+        /* 3.112.036 links against the Q63 family of ROM routines. Its
+         * reset code calls memcpy at 0x03000530, and the tick counter
+         * takes the old address of hal_sys_timer_systick_hz. Bind only
+         * the observed veneers. No blanket stubs in the gaps. */
+        uint32_t a = e->addr;
+
+        if (a == 0x03000504 || a == 0x030016f8 || a == 0x03001834 ||
+            a == 0x03002a94 || a == 0x0300489a || a == 0x03005e08) {
+            return 0;
+        }
+        if (a < 0x03002b50) {
+            return a >= 0x03000470 && a <= 0x03000658 ? a + 0x20 : a;
+        }
+        if (a < 0x030042cc) {
+            return a - 0x30;
+        }
+        if (a < 0x030048c8) {
+            return a - 0x40;
+        }
+        return a < 0x03005b10 ? a - 0x54 : a - 0xdc;
+    }
+    if (rev != BEST1700_ROM_P62_4 || e->addr < 0x03002d72) {
+        return e->addr;
+    }
+    if (e->addr == 0x03002d72 || e->addr == 0x03004e16) {
+        return 0;
+    }
+    if (e->addr < 0x0300482c) {
+        return e->addr - 0x2c;
+    }
+    if (e->addr < 0x03004e44) {
+        return e->addr - 0x20;
+    }
+    return e->addr - 0x34;
+}
+
 bool best1700_bthrom_has_entry(uint32_t rom_rev, uint32_t addr)
 {
     const RomEntry *entries;
@@ -334,7 +381,7 @@ bool best1700_bthrom_has_entry(uint32_t rom_rev, uint32_t addr)
 
     entries = bthrom_entries_for_rev(rom_rev, &count);
     for (i = 0; i < count; i++) {
-        if (entries[i].addr == addr) {
+        if (addr && bthrom_addr(rom_rev, &entries[i]) == addr) {
             return true;
         }
     }
@@ -401,9 +448,18 @@ static void bthrom_build(Best1700BthRomState *s, uint8_t *rom)
 
     for (i = 0; i < n; i++) {
         const RomEntry *e = &entries[i];
-        uint32_t off = e->addr - s->rom_base;
+        uint32_t addr = bthrom_addr(s->rom_rev, e);
+        uint32_t off;
 
-        switch (e->kind) {
+        if (!addr) {
+            continue;
+        }
+        off = addr - s->rom_base;
+        /* The v4 idle path calls hal_sleep_enter from the BTH idle
+         * thread (0x0c14d0b0). Sleep until a real controller interrupt. */
+        RomKind kind = addr == 0x030063bc ? ROM_WFI : e->kind;
+
+        switch (kind) {
         case ROM_HC:
             rom_put16(rom, off, 0xF04F);        /* mov.w r12, #i */
             rom_put16(rom, off + 2, 0x0C00 | i);
@@ -842,7 +898,7 @@ static void bthrom_call(Best1700BthRomState *s, unsigned idx)
         break;
     }
     default:
-        trace_best1700_bth_rom(e->addr, e->name, r0, r1, r2,
+        trace_best1700_bth_rom(bthrom_addr(s->rom_rev, e), e->name, r0, r1, r2,
                                g_ld32(s, a + 12));
         break;
     }
