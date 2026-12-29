@@ -161,6 +161,10 @@ static uint64_t ic_read(void *opaque, hwaddr reg, unsigned size)
         return fifo8_num_used(&ic->rx);
     case 0x9c:
         return ic->regs[0x6c / 4] & 1;
+    case 0xa8: /* IC_CLR_RESTART_DET */
+        ic->pending &= ~RESTART_DET;
+        ic_update(ic);
+        return 1;
     case 0xf4:
         return 0x003f3fee; /* 64-entry FIFOs */
     case 0xfc:
