@@ -9,7 +9,7 @@
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 #include "qemu/bswap.h"
-#include "hw/sensor/bes-input.h"
+#include "hw/sensor/bes-imu.h"
 #include "qemu/fifo8.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
@@ -62,7 +62,7 @@ typedef enum BMI270Phase {
 OBJECT_DECLARE_SIMPLE_TYPE(BMI270State, BMI270)
 
 struct BMI270State {
-    SSIPeripheral parent_obj;
+    BesImuState imu;
     qemu_irq int1;
     uint8_t chip_id;
     uint8_t regs[128];
@@ -77,32 +77,7 @@ struct BMI270State {
     int64_t next_acc, next_gyr;
     uint8_t acc_ticks, gyr_ticks;
     uint8_t pending, changed, partial;
-    int32_t mg[3], mdps[3];
-    uint64_t accel_samples, gyro_samples, fifo_bytes;
 };
-
-void bmi270_motion(Object *obj, const int32_t *mg, const int32_t *mdps)
-{
-    BMI270State *s = BMI270(obj);
-
-    if (mg) {
-        memcpy(s->mg, mg, sizeof(s->mg));
-    }
-    if (mdps) {
-        memcpy(s->mdps, mdps, sizeof(s->mdps));
-    }
-}
-
-void bmi270_status(Object *obj, QDict *d)
-{
-    BMI270State *s = BMI270(obj);
-
-    bes_input_axes(d, "acceleration_mg", s->mg);
-    bes_input_axes(d, "angular_rate_mdps", s->mdps);
-    qdict_put_int(d, "imu_samples", s->accel_samples);
-    qdict_put_int(d, "gyro_samples", s->gyro_samples);
-    qdict_put_int(d, "imu_fifo_bytes", s->fifo_bytes);
-}
 
 static void bmi270_sample_axes(uint8_t *dst, const int32_t v[3], int fs)
 {
@@ -259,8 +234,8 @@ static void bmi270_tick(void *opaque)
     bool accel = false, gyro = false;
 
     if (now >= s->next_acc) {
-        bmi270_sample_axes(r + ACC_DATA, s->mg, 2000 << (r[ACC_RANGE] & 3));
-        s->accel_samples++;
+        bmi270_sample_axes(r + ACC_DATA, s->imu.mg, 2000 << (r[ACC_RANGE] & 3));
+        s->imu.accel_samples++;
         r[STATUS] |= 0x80;
         s->next_acc = now + bmi270_period(r[ACC_CONF], 1, 12);
         accel = !(s->acc_ticks++ & ((1u << ((r[FIFO_DOWNS] >> 4) & 7)) - 1));
@@ -268,8 +243,8 @@ static void bmi270_tick(void *opaque)
     if (now >= s->next_gyr) {
         unsigned fs = MIN(r[GYR_RANGE] & 7, 4);
 
-        bmi270_sample_axes(r + GYR_DATA, s->mdps, 2000000 >> fs);
-        s->gyro_samples++;
+        bmi270_sample_axes(r + GYR_DATA, s->imu.mdps, 2000000 >> fs);
+        s->imu.gyro_samples++;
         r[STATUS] |= 0x40;
         s->next_gyr = now + bmi270_period(r[GYR_CONF], 6, 13);
         gyro = !(s->gyr_ticks++ & ((1u << (r[FIFO_DOWNS] & 7)) - 1));
@@ -422,7 +397,7 @@ static uint8_t bmi270_read(BMI270State *s, uint8_t reg)
         data = frame[s->partial++];
         if (s->partial == len) {
             fifo8_drop(&s->fifo, len);
-            s->fifo_bytes += len;
+            s->imu.fifo_bytes += len;
             s->partial = 0;
         }
         bmi270_irq(s);
@@ -477,7 +452,6 @@ static void bmi270_realize(SSIPeripheral *dev, Error **errp)
     BMI270State *s = BMI270(dev);
 
     qdev_init_gpio_out(DEVICE(dev), &s->int1, 1);
-    s->mg[2] = 1000;
     fifo8_create(&s->fifo, 2048);
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bmi270_tick, s);
 }
@@ -508,7 +482,7 @@ static const VMStateDescription vmstate_bmi270 = {
     .minimum_version_id = 2,
     .post_load = bmi270_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_SSI_PERIPHERAL(parent_obj, BMI270State),
+        VMSTATE_SSI_PERIPHERAL(imu.parent_obj, BMI270State),
         VMSTATE_UINT8_ARRAY(regs, BMI270State, 128),
         VMSTATE_UINT8(phase, BMI270State),
         VMSTATE_UINT8(addr, BMI270State),
@@ -525,11 +499,7 @@ static const VMStateDescription vmstate_bmi270 = {
         VMSTATE_UINT8(pending, BMI270State),
         VMSTATE_UINT8(changed, BMI270State),
         VMSTATE_UINT8(partial, BMI270State),
-        VMSTATE_INT32_ARRAY(mg, BMI270State, 3),
-        VMSTATE_INT32_ARRAY(mdps, BMI270State, 3),
-        VMSTATE_UINT64(accel_samples, BMI270State),
-        VMSTATE_UINT64(gyro_samples, BMI270State),
-        VMSTATE_UINT64(fifo_bytes, BMI270State),
+        VMSTATE_BES_IMU_INPUT(imu, BMI270State),
         VMSTATE_END_OF_LIST()
     },
 };
@@ -554,7 +524,7 @@ static void bmi270_class_init(ObjectClass *klass, const void *data)
 
 static const TypeInfo bmi270_info = {
     .name = TYPE_BMI270,
-    .parent = TYPE_SSI_PERIPHERAL,
+    .parent = TYPE_BES_IMU,
     .instance_size = sizeof(BMI270State),
     .instance_finalize = bmi270_finalize,
     .class_init = bmi270_class_init,

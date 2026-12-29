@@ -1508,7 +1508,7 @@ static void bes_sensor_status(Object *obj, Visitor *v, const char *name,
     QObject *output = QOBJECT(d);
 
     qdict_put_int(d, "virtual_ms", qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
-    bmi270_status(bms->imu_input, d);
+    bes_imu_status(bms->imu_input, d);
     if (bms->mag_input) {
         ak09919c_status(bms->mag_input, d);
     }
@@ -1567,7 +1567,7 @@ static void bes_sensor_set(Object *obj, Visitor *v, const char *name,
         hx322x_light(bms->light_input, data[11], data[12]);
     } else {
         if (input->first < 6) {
-            bmi270_motion(bms->imu_input, input->first == 0 ? data : NULL,
+            bes_imu_motion(bms->imu_input, input->first == 0 ? data : NULL,
                           end >= 6 ? data + 3 : NULL);
         }
         if (end == 9) {
