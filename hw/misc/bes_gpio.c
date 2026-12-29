@@ -97,7 +97,11 @@ static void bes_gpio_levels_changed(BesGpioState *s, int n, uint32_t old,
     b->raw |= edge & b->inttype_level;
     for (i = 0; i < 32; i++) {
         if (changed_out & (1u << i)) {
-            qemu_set_irq(s->out[(n ? s->first_width + (n - 1) * 32 : 0) + i], (now >> i) & 1);
+            int pin = (n ? s->first_width + (n - 1) * 32 : 0) + i;
+            int level = (now >> i) & 1;
+
+            trace_bes_gpio_output(pin, level);
+            qemu_set_irq(s->out[pin], level);
         }
     }
     bes_gpio_update(s);
@@ -220,6 +224,10 @@ static void bes_gpio_bank_write(void *opaque, hwaddr offset, uint64_t value,
         qemu_log_mask(LOG_UNIMP, "bes.gpio: bank%d write +0x%02x = 0x%08x\n",
                       n, (unsigned)offset, v);
         return;
+    }
+    if (offset >= 0x18 && offset != 0x4c) {
+        trace_bes_gpio_irq_config(n, offset, v, b->inten, b->intmask,
+                                  b->inttype_level, b->polarity);
     }
     bes_gpio_levels_changed(s, n, old, old_ddr);
 }

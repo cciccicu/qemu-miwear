@@ -16,6 +16,7 @@
 #include "hw/ssi/ssi.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
+#include "trace.h"
 
 //#define DEBUG_PL022 1
 
@@ -129,7 +130,12 @@ static void pl022_xfer(PL022State *s)
         if (s->cr1 & PL022_CR1_LBM) {
             /* Loopback mode.  */
         } else {
-            val = ssi_transfer(s->ssi, val);
+            uint32_t tx = val;
+
+            val = ssi_transfer(s->ssi, tx);
+            if (s->bes_ssp) {
+                trace_bes_ssp_transfer(s->iomem.addr, s->cr0, s->cr1, tx, val);
+            }
         }
         i = (i + 1) & 7;
         s->tx_fifo_len--;

@@ -62,3 +62,6 @@ allwinner_a10_spi_tx(uint8_t byte) "write 0x%02x"
 allwinner_a10_spi_rx(uint8_t byte) "read 0x%02x"
 allwinner_a10_spi_read(const char* regname, uint32_t value) "reg[%s] => 0x%08x"
 allwinner_a10_spi_write(const char* regname, uint32_t value) "reg[%s] <= 0x%08x"
+
+# pl022.c (BES SSP with extended word lengths)
+bes_ssp_transfer(uint64_t base, uint32_t cr0, uint32_t cr1, uint32_t tx, uint32_t rx) "ctrl@0x%"PRIx64" cr0=0x%x cr1=0x%x tx=0x%x rx=0x%x"

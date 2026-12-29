@@ -540,3 +540,7 @@ best1700_bth_rom(uint32_t addr, const char *name, uint32_t a0, uint32_t a1, uint
 
 # best1600_audio.c
 bes_audio_ns(uint32_t address, uint32_t flags, const char *name, uint32_t count) "endpoint=%u flags=%u name=%s count=%u"
+
+# bes_gpio.c
+bes_gpio_output(int pin, int level) "pin=%d level=%d"
+bes_gpio_irq_config(int bank, uint32_t reg, uint32_t val, uint32_t enable, uint32_t mask, uint32_t edge, uint32_t polarity) "bank=%d reg=0x%x value=0x%x enable=0x%x mask=0x%x edge=0x%x polarity=0x%x"
