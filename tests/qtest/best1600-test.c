@@ -612,17 +612,46 @@ static void test_crown(void)
 
 #define SENS_I2C 0x58004000
 
-static uint8_t da9168_read(QTestState *s, uint8_t reg)
+static uint8_t i2c_read_byte(QTestState *s, uint32_t base, uint8_t reg)
 {
-    qtest_writel(s, SENS_I2C + 0x10, reg);
-    qtest_writel(s, SENS_I2C + 0x10, 0x700); /* restart, read, stop */
-    return qtest_readl(s, SENS_I2C + 0x10);
+    qtest_writel(s, base + 0x10, reg);
+    qtest_writel(s, base + 0x10, 0x700); /* restart, read, stop */
+    return qtest_readl(s, base + 0x10);
 }
 
-static void da9168_write(QTestState *s, uint8_t reg, uint8_t value)
+static void i2c_write_byte(QTestState *s, uint32_t base, uint8_t reg,
+                           uint8_t value)
 {
-    qtest_writel(s, SENS_I2C + 0x10, reg);
-    qtest_writel(s, SENS_I2C + 0x10, value | 0x200);
+    qtest_writel(s, base + 0x10, reg);
+    qtest_writel(s, base + 0x10, value | 0x200);
+}
+
+static void test_pat9126(void)
+{
+    QTestState *s = init_profile("n62s", "");
+    const uint32_t bus = SENS_I2C + 0x4000;
+
+    qtest_writel(s, bus + 4, 0x75);
+    qtest_writel(s, bus + 0x6c, 1);
+    g_assert_cmphex(i2c_read_byte(s, bus, 0), ==, 0x31);
+    turn_wheel(s, "wheel-up");
+    g_assert_cmphex(i2c_read_byte(s, bus, 2), ==, 0);
+    i2c_write_byte(s, bus, 6, 0x17);
+    turn_wheel(s, "wheel-up");
+    g_assert_cmphex(qtest_readl(s, AP_GPIO0 + 0x50) & 2, ==, 0);
+    g_assert_cmphex(i2c_read_byte(s, bus, 2), ==, 0x80);
+    g_assert_cmphex(qtest_readl(s, AP_GPIO0 + 0x50) & 2, ==, 2);
+    g_assert_cmphex(i2c_read_byte(s, bus, 3), ==, 0x10);
+    g_assert_cmphex(i2c_read_byte(s, bus, 4), ==, 0);
+    g_assert_cmphex(i2c_read_byte(s, bus, 0x12), ==, 0);
+    turn_wheel(s, "wheel-down");
+    g_assert_cmphex(i2c_read_byte(s, bus, 2), ==, 0x80);
+    g_assert_cmphex(i2c_read_byte(s, bus, 3), ==, 0xf0);
+    g_assert_cmphex(i2c_read_byte(s, bus, 0x12), ==, 0xf0);
+    i2c_write_byte(s, bus, 6, 0x1f);
+    turn_wheel(s, "wheel-down");
+    g_assert_cmphex(i2c_read_byte(s, bus, 2), ==, 0);
+    qtest_quit(s);
 }
 
 static void test_da9168(void)
@@ -631,32 +660,32 @@ static void test_da9168(void)
 
     qtest_writel(s, SENS_I2C + 4, 0x68);
     qtest_writel(s, SENS_I2C + 0x6c, 1);
-    g_assert_cmphex(da9168_read(s, 0x42), ==, 0xe7);
-    da9168_write(s, 0x42, 0);
-    g_assert_cmphex(da9168_read(s, 0x42), ==, 0xe7);
-    g_assert_cmphex(da9168_read(s, 0), ==, 3);
-    da9168_write(s, 0x16, 4);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 0x42), ==, 0xe7);
+    i2c_write_byte(s, SENS_I2C, 0x42, 0);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 0x42), ==, 0xe7);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 0), ==, 3);
+    i2c_write_byte(s, SENS_I2C, 0x16, 4);
     qtest_qom_set_bool(s, "/machine", "battery-charging", true);
-    g_assert_cmphex(da9168_read(s, 0), ==, 11);
-    g_assert_cmphex(da9168_read(s, 3), ==, 0);
-    g_assert_cmphex(da9168_read(s, 5), ==, 8);
-    g_assert_cmphex(da9168_read(s, 5), ==, 0);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 0), ==, 11);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 3), ==, 0);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 5), ==, 8);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 5), ==, 0);
     qtest_qom_set_bool(s, "/machine", "battery-charging", true);
-    g_assert_cmphex(da9168_read(s, 5), ==, 0);
-    da9168_write(s, 0x16, 5);
-    g_assert_cmphex(da9168_read(s, 3), ==, 4);
-    da9168_write(s, 0x15, 8);
-    g_assert_cmphex(da9168_read(s, 3), ==, 0);
-    da9168_write(s, 0x15, 0);
-    da9168_write(s, 0x0f, 0x80);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 5), ==, 0);
+    i2c_write_byte(s, SENS_I2C, 0x16, 5);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 3), ==, 4);
+    i2c_write_byte(s, SENS_I2C, 0x15, 8);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 3), ==, 0);
+    i2c_write_byte(s, SENS_I2C, 0x15, 0);
+    i2c_write_byte(s, SENS_I2C, 0x0f, 0x80);
     qtest_qom_set_bool(s, "/machine", "battery-charging", false);
-    g_assert_cmphex(da9168_read(s, 3), ==, 0);
-    g_assert_cmphex(da9168_read(s, 5), ==, 8);
-    g_assert_cmphex(da9168_read(s, 5), ==, 8);
-    da9168_write(s, 5, 8);
-    g_assert_cmphex(da9168_read(s, 5), ==, 0);
-    da9168_write(s, 0x12, 1);
-    g_assert_cmphex(da9168_read(s, 0x16), ==, 0x0e);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 3), ==, 0);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 5), ==, 8);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 5), ==, 8);
+    i2c_write_byte(s, SENS_I2C, 5, 8);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 5), ==, 0);
+    i2c_write_byte(s, SENS_I2C, 0x12, 1);
+    g_assert_cmphex(i2c_read_byte(s, SENS_I2C, 0x16), ==, 0x0e);
     qtest_quit(s);
 }
 
@@ -717,6 +746,7 @@ int main(int argc, char **argv)
     if (qtest_has_machine("miwear")) {
         qtest_add_func("/best1600/power/da9168", test_da9168);
         qtest_add_func("/best1600/power/charger", test_charge_only);
+        qtest_add_func("/best1600/sensor/pat9126", test_pat9126);
         qtest_add_func("/best1600/sensor/crown", test_crown);
         qtest_add_func("/best1600/sensor/optical", test_optical);
         qtest_add_func("/best1600/gnss/power", test_gnss_power);

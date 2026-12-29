@@ -27,7 +27,7 @@
 #include "hw/sensor/ak09919c.h"
 #include "hw/sensor/bmi270.h"
 #include "hw/sensor/icm42607p.h"
-#include "hw/sensor/hx3507d.h"
+#include "hw/sensor/wear_ots.h"
 #include "hw/sensor/mspc120.h"
 #include "hw/input/raydium_ts.h"
 #include "hw/misc/cw2215.h"
@@ -564,6 +564,8 @@ static const BesBoard bes_boards[] = {
     },
     {
         .name = "o65",
+        .crown = { TYPE_MOT5859, 74, 73, 72, 45, .revision = 0x59,
+                   .active_low = true, .reverse = true },
         .desc = "REDMI Watch 5",
         .chip = "best1502x",
         .product = "miwear.watch.o65",
@@ -964,6 +966,10 @@ static const BesBoard bes_boards[] = {
     },
     {
         .name = "n62s", .desc = "Xiaomi Watch S4 Sport",
+        /* SENS 0x6118c2: OTS interrupt 1, address 0x75. */
+        .crown = { .type = TYPE_PAT9126, .link = BES_CROWN_I2C,
+                   .bus = 4, .addr = 0x75, .irq = 1,
+                   .active_low = true, .reverse = true },
         .chip = "best1600", .product = "mijia.watch.n62s",
         .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3, true },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 6,

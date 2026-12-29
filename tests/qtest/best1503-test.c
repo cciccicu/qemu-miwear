@@ -614,6 +614,15 @@ static uint8_t crown_packet(QTestState *s, uint8_t cmd, uint8_t data)
     return qtest_readl(s, AP_SPI0 + 8);
 }
 
+static void turn_wheel(QTestState *s, const char *direction)
+{
+    qtest_qmp_assert_success(s,
+        "{'execute':'input-send-event','arguments':{'events':["
+        "{'type':'btn','data':{'button':%s,'down':true}},"
+        "{'type':'btn','data':{'button':%s,'down':false}}]}}",
+        direction, direction);
+}
+
 static void test_spi_crown(void)
 {
     g_autofree char *nand = NULL;
@@ -628,10 +637,7 @@ static void test_spi_crown(void)
     g_assert_cmphex(crown_packet(s, 1, 0xff), ==, 2);
     crown_packet(s, 0x83, 0x1d);
     g_assert_cmphex(qtest_readl(s, GPIO2 + 0x50) & irq, ==, irq);
-    qtest_qmp_assert_success(s,
-        "{'execute':'input-send-event','arguments':{'events':["
-        "{'type':'btn','data':{'button':'wheel-down','down':true}},"
-        "{'type':'btn','data':{'button':'wheel-down','down':false}}]}}");
+    turn_wheel(s, "wheel-down");
     g_assert_cmphex(qtest_readl(s, GPIO2 + 0x50) & irq, ==, 0);
     g_assert_cmphex(crown_packet(s, 2, 0xff), ==, 0x80);
     g_assert_cmphex(qtest_readl(s, GPIO2 + 0x50) & irq, ==, irq);
@@ -642,10 +648,67 @@ static void test_spi_crown(void)
     unlink(nand);
 }
 
+#define MOT_CLK   (1u << 9)
+#define MOT_SDIO  (1u << 8)
+#define MOT_IRQ   (1u << 13)
+
+static uint8_t mot_access(QTestState *s, uint8_t command, uint8_t value)
+{
+    uint8_t result = 0;
+    uint16_t word = (command << 8) | value;
+
+    qtest_writel(s, GPIO2 + 4, MOT_SDIO);
+    for (int i = 15; i >= 0; i--) {
+        if (i == 7 && !(command & 0x80)) {
+            qtest_writel(s, GPIO2 + 0x10, MOT_SDIO);
+        }
+        qtest_writel(s, GPIO2 + 0xc, MOT_CLK);
+        if (i >= 8 || (command & 0x80)) {
+            qtest_writel(s, GPIO2 + ((word >> i & 1) ? 0 : 0xc), MOT_SDIO);
+        } else {
+            int bit = !!(qtest_readl(s, GPIO2 + 0x50) & MOT_SDIO);
+
+            result = (result << 1) | bit;
+        }
+        qtest_writel(s, GPIO2, MOT_CLK);
+    }
+    return result;
+}
+
+static void test_mot5859(void)
+{
+    g_autofree char *nand = NULL;
+    QTestState *s = init_board("o65", "best1502x", &nand);
+
+    /* No chip select. A stray pulse followed by idle resyncs SDIO. */
+    qtest_writel(s, GPIO2 + 4, MOT_CLK | MOT_SDIO);
+    qtest_writel(s, GPIO2, MOT_CLK);
+    qtest_clock_step(s, 3000000);
+    g_assert_cmphex(mot_access(s, 0, 0), ==, 0x58);
+    g_assert_cmphex(mot_access(s, 1, 0), ==, 0x59);
+    mot_access(s, 0x86, 0x91);
+    g_assert_cmphex(mot_access(s, 6, 0), ==, 0x91);
+    g_assert_cmphex(qtest_readl(s, GPIO1 + 0x50) & MOT_IRQ, ==, MOT_IRQ);
+    turn_wheel(s, "wheel-up");
+    g_assert_cmphex(qtest_readl(s, GPIO1 + 0x50) & MOT_IRQ, ==, 0);
+    g_assert_cmphex(mot_access(s, 2, 0), ==, 0x80);
+    g_assert_cmphex(qtest_readl(s, GPIO1 + 0x50) & MOT_IRQ, ==, MOT_IRQ);
+    g_assert_cmphex(mot_access(s, 3, 0), ==, 0x10);
+    g_assert_cmphex(mot_access(s, 0x12, 0), ==, 0);
+    turn_wheel(s, "wheel-down");
+    g_assert_cmphex(mot_access(s, 2, 0), ==, 0x80);
+    g_assert_cmphex(mot_access(s, 3, 0), ==, 0xf0);
+    g_assert_cmphex(mot_access(s, 0x12, 0), ==, 0xf0);
+    g_assert_cmphex(mot_access(s, 2, 0), ==, 0);
+    qtest_quit(s);
+    unlink(nand);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best15xx/crown/mot5859", test_mot5859);
         qtest_add_func("/best15xx/crown/spi", test_spi_crown);
         qtest_add_func("/best15xx/display/qspi", test_qspi_display);
         qtest_add_func("/best15xx/display/reset", test_panel_reset);

@@ -11,5 +11,5 @@ system_ss.add(when: 'CONFIG_ISL_PMBUS_VR', if_true: files('isl_pmbus_vr.c'))
 system_ss.add(when: 'CONFIG_MAX31785', if_true: files('max31785.c'))
 system_ss.add(when: 'CONFIG_BES_BOARD', if_true: files(
   'ak09919c.c', 'bes-imu.c', 'bmi270.c', 'icm42607p.c',
-  'gh3020.c', 'hx3507d.c', 'hx322x.c', 'ltr308.c', 'icp10125.c',
+  'gh3020.c', 'wear_ots.c', 'hx322x.c', 'ltr308.c', 'icp10125.c',
 ))
