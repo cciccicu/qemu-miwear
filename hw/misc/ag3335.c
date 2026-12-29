@@ -35,7 +35,7 @@
 #define AG_RX          0x2000
 
 struct Ag3335 {
-    const Ag3335Bus *bus;
+    Ag3335Bus bus;
     void *opaque;
     QEMUTimer clock;
     bool enable, reset_n, starting;
@@ -122,11 +122,64 @@ static void ag_coord(char *dst, size_t size, int32_t value, bool lat)
              min / 100000, min % 100000, dir);
 }
 
+/*
+ * S3 SENS 0x6437c0 checks the payload length plus nine and the XOR of
+ * type, length and payload. Its SPI driver uses 04 24 and aa 44 framing.
+ */
+static void ag_binary(Ag3335 *g, uint16_t type, const uint8_t *data, size_t n)
+{
+    uint8_t *p = g->rx + g->pending;
+    uint8_t sum = 0;
+
+    if (n + 9 > sizeof(g->rx) - g->pending) {
+        g->errors++;
+        return;
+    }
+    p[0] = 4;
+    p[1] = 0x24;
+    stw_le_p(p + 2, type);
+    stw_le_p(p + 4, n);
+    memcpy(p + 6, data, n);
+    for (size_t i = 2; i < 6 + n; i++) {
+        sum ^= p[i];
+    }
+    p[6 + n] = sum;
+    p[7 + n] = 0xaa;
+    p[8 + n] = 0x44;
+    g->pending += n + 9;
+}
+
+/*
+ * At 0x6371c0 the N62 parser waits for GGA/RMC AND the four navigation
+ * records (0x63031c, 0x643ac0). The time tag advances in device time.
+ * Supply fixed uncertainties in centimetres and DOPs in hundredths for
+ * the same synthetic sky as GSA/GST. Leave unmodelled fields zero,
+ * including raw receiver and filter data. No extra records without a fix.
+ */
+static void ag_extended(Ag3335 *g)
+{
+    uint8_t acc[8] = { 0 };
+    uint8_t pos[48] = { 0 };
+    uint8_t vel[36] = { 0 };
+    uint8_t tag[4] = { 0 };
+
+    stl_le_p(acc, 240);
+    stl_le_p(acc + 4, 350);
+    stw_le_p(pos + 24, 130);
+    stw_le_p(pos + 26, 90);
+    stw_le_p(pos + 28, 100);
+    stl_le_p(tag, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+    ag_binary(g, 0x7d4, acc, sizeof(acc));
+    ag_binary(g, 0x7d7, pos, sizeof(pos));
+    ag_binary(g, 0x7d8, vel, sizeof(vel));
+    ag_binary(g, 0x1f40, tag, sizeof(tag));
+}
+
 /* Feed a synthetic sky at 1 Hz. The SP selects and parses the sentences. */
 static void ag_sample(Ag3335 *g)
 {
     char utc[16], date[16], lat[24], lon[24];
-    time_t now = g->bus->utc(g->opaque);
+    time_t now = g->bus.utc(g->opaque);
     struct tm tm;
     unsigned alt = abs(g->alt_dm);
     unsigned knots = (g->speed_cms * 36000u + 926) / 1852;
@@ -157,13 +210,16 @@ static void ag_sample(Ag3335 *g)
      * RMC publishes this fix. Each sentence has its own checksum and
      * the upper-half NMEA parser accepts LF between sentences.
      */
-    ag_append(g, !g->bus->combine_gst,
+    ag_append(g, g->bus.stream != AG_GROUP_GST,
               "GPGSV,2,2,08,10,23,021,41,15,38,140,40,"
               "17,12,281,32,19,43,181,46,1");
     ag_sentence(g, "GNGST,%s.000,2.3,2.0,1.5,45.0,1.8,1.6,3.5", utc);
     ag_sentence(g, "GNRMC,%s.000,A,%s,%s,%u.%03u,%d.%d,%s,,,A",
                 utc, lat, lon, knots / 1000, knots % 1000,
                 g->course / 10, g->course % 10, date);
+    if (g->bus.stream == AG_EXTENDED) {
+        ag_extended(g);
+    }
     g->periods++;
 }
 
@@ -178,7 +234,7 @@ static void ag_tick(void *opaque)
     } else if (!g->pending) {
         ag_sample(g);
     }
-    g->bus->ready(g->opaque);
+    g->bus.ready(g->opaque);
     timer_mod(&g->clock, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000);
 }
 
@@ -412,7 +468,7 @@ Ag3335 *ag3335_new(Object *machine, const Ag3335Bus *bus, void *opaque)
 {
     Ag3335 *g = g_new0(Ag3335, 1);
 
-    g->bus = bus;
+    g->bus = *bus;
     g->opaque = opaque;
     timer_init_ms(&g->clock, QEMU_CLOCK_VIRTUAL, ag_tick, g);
     object_property_add(machine, "gnss-fix", "int32List", NULL, ag_set, NULL, g);

@@ -9,11 +9,11 @@
 
 typedef struct Ag3335 Ag3335;
 
-/* Owned by the board. ready() signals data in the receiver FIFO. */
+/* The receiver copies the link configuration. ready() signals FIFO data. */
 typedef struct Ag3335Bus {
     time_t (*utc)(void *opaque);
     void (*ready)(void *opaque);
-    bool combine_gst;
+    enum { AG_NMEA, AG_GROUP_GST, AG_EXTENDED } stream;
 } Ag3335Bus;
 
 Ag3335 *ag3335_new(Object *machine, const Ag3335Bus *bus, void *opaque);

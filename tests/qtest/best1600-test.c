@@ -188,11 +188,11 @@ static uint8_t gnss_byte(QTestState *s, uint8_t v)
  * Acquire, set the RX FIFO address and transfer size, then drain it.
  * Each opcode starts a new transaction on active-low GPIO 13.
  */
-static void gnss_read(QTestState *s, char *buf, size_t len)
+static void gnss_read(QTestState *s, uint32_t addr, char *buf, size_t len)
 {
     uint8_t setup[8];
 
-    stl_le_p(setup, 0x2000);
+    stl_le_p(setup, addr);
     stl_le_p(setup + 4, len - 1);
     qtest_writel(s, AP_GPIO0 + 0xc, GNSS_CS);
     gnss_byte(s, 0x04);
@@ -212,6 +212,46 @@ static void gnss_read(QTestState *s, char *buf, size_t len)
     qtest_writel(s, AP_GPIO0, GNSS_CS);
 }
 
+static uint32_t gnss_pending(QTestState *s)
+{
+    char available[5];
+
+    gnss_read(s, 8, available, 4);
+    return ldl_le_p(available);
+}
+
+static void check_navigation(const char *buf, size_t len)
+{
+    static const uint16_t ids[] = { 0x07d4, 0x07d7, 0x07d8, 0x1f40 };
+    static const size_t sizes[] = { 8, 48, 36, 4 };
+    const uint8_t *p = (const uint8_t *)strstr(buf, "$GNRMC,");
+    const uint8_t *end = (const uint8_t *)buf + len;
+
+    g_assert_nonnull(p);
+    p = memchr(p, '\n', end - p);
+    g_assert_nonnull(p);
+    p++;
+    for (size_t i = 0; i < ARRAY_SIZE(ids); i++) {
+        uint8_t sum = 0;
+
+        g_assert_cmpint(end - p, >=, sizes[i] + 9);
+        g_assert_cmphex(lduw_le_p(p), ==, 0x2404);
+        g_assert_cmphex(lduw_le_p(p + 2), ==, ids[i]);
+        g_assert_cmpint(lduw_le_p(p + 4), ==, sizes[i]);
+        if (!i) {
+            g_assert_cmpint(ldl_le_p(p + 6), ==, 240);
+            g_assert_cmpint(ldl_le_p(p + 10), ==, 350);
+        }
+        for (size_t j = 2; j < sizes[i] + 7; j++) {
+            sum ^= p[j];
+        }
+        g_assert_cmphex(sum, ==, 0);
+        p += sizes[i] + 9;
+        g_assert_cmphex(lduw_le_p(p - 2), ==, 0x44aa);
+    }
+    g_assert_true(p == end);
+}
+
 static void test_gnss_power(void)
 {
     const uint32_t data = 0x5000a008;
@@ -222,7 +262,8 @@ static void test_gnss_power(void)
     int fd = g_file_open_tmp("best1600-gnss-XXXXXX", &flash, NULL);
     QTestState *s;
     QDict *reply;
-    char buf[100];
+    char buf[640];
+    uint32_t len;
 
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(write(fd, image, sizeof(image)), ==, sizeof(image));
@@ -251,14 +292,32 @@ static void test_gnss_power(void)
     check_receiver(s, true, 0, 0);
     qtest_clock_step(s, 700000000);
     check_receiver(s, true, 1, 0);
-    gnss_read(s, buf, strlen("$PAIR011,1*00\r\n"));
+    gnss_read(s, 0x2000, buf, strlen("$PAIR011,1*00\r\n"));
     g_assert_true(g_str_has_prefix(buf, "$PAIR011,1*"));
     qtest_clock_step(s, 1000000000);
     check_receiver(s, true, 1, 1);
-    gnss_read(s, buf, sizeof(buf) - 1);
+    len = gnss_pending(s);
+    g_assert_cmpuint(len, <, sizeof(buf));
+    g_assert_cmpuint(len, >, 400);
+    gnss_read(s, 0x2000, buf, len);
+    check_navigation(buf, len);
+    g_assert_cmpuint(gnss_pending(s), ==, 0);
     g_assert_true(g_str_has_prefix(buf, "$GNGGA,"));
     g_assert_nonnull(strstr(buf, ",S,15112."));
     g_assert_nonnull(strstr(buf, ",E,1,08,0.9,-0.9,M"));
+
+    reply = qtest_qmp(s, "{'execute':'qom-set','arguments':"
+        "{'path':'/machine','property':'gnss-fix','value':[]}}");
+    g_assert_true(qdict_haskey(reply, "return"));
+    qobject_unref(reply);
+    qtest_clock_step(s, 1000000000);
+    check_receiver(s, true, 1, 1);
+    len = gnss_pending(s);
+    g_assert_cmpuint(len, <, sizeof(buf));
+    gnss_read(s, 0x2000, buf, len);
+    g_assert_nonnull(strstr(buf, ",V,"));
+    g_assert_true(strlen(buf) == len);
+    g_assert_null(memchr(buf, 4, len));
 
     qtest_writel(s, data, bank);
     qtest_clock_step(s, 1000000000);

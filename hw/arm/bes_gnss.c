@@ -202,11 +202,12 @@ static void bes_gnss_reset(void *opaque)
 void bes_gnss_init(BesMachineState *bms, DeviceState *gpio, int gpio_count,
                    DeviceState *pmu, int pmu_base, const time_t *rtc_delta)
 {
-    static const Ag3335Bus bus = {
+    const BesBoard *board = bms->board;
+    const Ag3335Bus bus = {
         .utc = bes_gnss_utc,
         .ready = bes_gnss_ready,
+        .stream = board->gnss.binary_nav ? AG_EXTENDED : AG_NMEA,
     };
-    const BesBoard *board = bms->board;
     BesGnss *s;
 
     /* Standalone QEMU can omit the optional receiver image. Never

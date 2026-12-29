@@ -44,7 +44,7 @@ static void ag_pin(void *opaque, int pin, int level)
 void xring_gnss_init(XRingState *s)
 {
     static const Ag3335Bus bus = {
-        .utc = ag_utc, .ready = ag_ready, .combine_gst = true,
+        .utc = ag_utc, .ready = ag_ready, .stream = AG_GROUP_GST,
     };
     size_t size;
     g_autofree char *rom = wear_flash("xring-gnss", &size);
