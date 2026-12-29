@@ -91,7 +91,7 @@ static void hx322x_update(HX322xState *s)
     }
 }
 
-void hx322x_light(Object *obj, uint16_t ambient, uint16_t infrared)
+void hx322x_light(Object *obj, int32_t ambient, int32_t infrared)
 {
     HX322xState *s = HX322X(obj);
 
@@ -103,13 +103,9 @@ void hx322x_light(Object *obj, uint16_t ambient, uint16_t infrared)
 void hx322x_status(Object *obj, QDict *d)
 {
     HX322xState *s = HX322X(obj);
-    QList *adc = qlist_new();
 
     hx322x_update(s);
-    qlist_append_int(adc, s->ambient);
-    qlist_append_int(adc, s->infrared);
-    qdict_put(d, "light_adc", adc);
-    qdict_put_int(d, "light_samples", s->samples);
+    bes_light_status(d, s->ambient, s->infrared, s->samples);
 }
 
 static void hx322x_reset(DeviceState *dev)

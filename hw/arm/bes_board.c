@@ -807,6 +807,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
+        .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
@@ -826,6 +827,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
+        .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
@@ -845,6 +847,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
+        .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
@@ -864,6 +867,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
+        .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
@@ -883,6 +887,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
+        .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
@@ -902,6 +907,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106e,
+        .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
@@ -927,6 +933,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
+        .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
@@ -950,6 +957,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
+        .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
@@ -973,6 +981,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
+        .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
@@ -1418,7 +1427,13 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
         i2c_slave_realize_and_unref(light, i2c_bus[board->light.bus],
                                     &error_fatal);
         if (object_dynamic_cast(OBJECT(light), "hx322x")) {
-            bms->light_input = OBJECT(light);
+            bms->light_input = (BesAnalogInput) {
+                OBJECT(light), hx322x_light, hx322x_status,
+            };
+        } else if (object_dynamic_cast(OBJECT(light), "ltr308")) {
+            bms->light_input = (BesAnalogInput) {
+                OBJECT(light), ltr308_light, ltr308_status,
+            };
         }
     }
 
@@ -1555,13 +1570,15 @@ void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus)
         if (object_dynamic_cast(OBJECT(dev), TYPE_AK09919C)) {
             bms->mag_input = OBJECT(dev);
         } else if (object_dynamic_cast(OBJECT(dev), "dps310")) {
-            bms->baro_input = OBJECT(dev);
+            bms->baro_input = (BesAnalogInput) {
+                OBJECT(dev), dps310_environment, dps310_status,
+            };
         }
     }
 }
 
 static void bes_sensor_status(Object *obj, Visitor *v, const char *name,
-                                   void *opaque, Error **errp)
+                              void *opaque, Error **errp)
 {
     BesMachineState *bms = BES_MACHINE(obj);
     QDict *d = qdict_new();
@@ -1572,11 +1589,11 @@ static void bes_sensor_status(Object *obj, Visitor *v, const char *name,
     if (bms->mag_input) {
         ak09919c_status(bms->mag_input, d);
     }
-    if (bms->baro_input) {
-        dps310_status(bms->baro_input, d);
+    if (bms->baro_input.dev) {
+        bms->baro_input.status(bms->baro_input.dev, d);
     }
-    if (bms->light_input) {
-        hx322x_status(bms->light_input, d);
+    if (bms->light_input.dev) {
+        bms->light_input.status(bms->light_input.dev, d);
     }
     visit_type_any(v, name, &output, errp);
     qobject_unref(output);
@@ -1588,7 +1605,7 @@ typedef struct {
 } SensorInput;
 
 static void bes_sensor_set(Object *obj, Visitor *v, const char *name,
-                                void *opaque, Error **errp)
+                           void *opaque, Error **errp)
 {
     /* Validate a complete measurement before changing any chip. */
     static const int32_t bounds[][2] = {
@@ -1622,9 +1639,9 @@ static void bes_sensor_set(Object *obj, Visitor *v, const char *name,
         return;
     }
     if (input->first == 9) {
-        dps310_environment(bms->baro_input, data[9], data[10]);
+        bms->baro_input.set(bms->baro_input.dev, data[9], data[10]);
     } else if (input->first == 11) {
-        hx322x_light(bms->light_input, data[11], data[12]);
+        bms->light_input.set(bms->light_input.dev, data[11], data[12]);
     } else {
         if (input->first < 6) {
             bes_imu_motion(bms->imu_input, input->first == 0 ? data : NULL,
@@ -1654,8 +1671,8 @@ static void bes_sensor_init(BesMachineState *bms)
         unsigned start = inputs[i].first;
         if ((start == 6 && !bms->mag_input) ||
             (inputs[i].count == 9 && !bms->mag_input) ||
-            (start == 9 && !bms->baro_input) ||
-            (start == 11 && !bms->light_input)) {
+            (start == 9 && !bms->baro_input.dev) ||
+            (start == 11 && !bms->light_input.dev)) {
             continue;
         }
         object_property_add(OBJECT(bms), inputs[i].name, "int32List",

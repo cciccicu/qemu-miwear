@@ -184,6 +184,13 @@ typedef struct BesBatteryLinks {
     qemu_irq ac_on;             /* the PMU's AC_ON detector, if not pmu's */
 } BesBatteryLinks;
 
+/* One physical device per quantity. Callbacks are selected at realization. */
+typedef struct BesAnalogInput {
+    Object *dev;
+    void (*set)(Object *dev, int32_t first, int32_t second);
+    void (*status)(Object *dev, QDict *result);
+} BesAnalogInput;
+
 struct BesMachineState {
     MachineState parent_obj;
 
@@ -202,7 +209,8 @@ struct BesMachineState {
     uint8_t battery_level;
     bool battery_charging;
     BesBatteryLinks battery;
-    Object *imu_input, *mag_input, *baro_input, *light_input;
+    Object *imu_input, *mag_input;
+    BesAnalogInput baro_input, light_input;
 };
 
 struct BesMachineClass {
