@@ -1,5 +1,5 @@
 /*
- * QTests for the BEST15xx CODEC. No vendor firmware or host audio needed.
+ * QTests for BEST15xx peripherals. No vendor firmware or host audio needed.
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
@@ -15,10 +15,11 @@
 #define RAM   0x20010000
 
 /* Only boot metadata is used by the machine. No instructions execute. */
-static QTestState *init_codec(bool wide, char **nand)
+static QTestState *init_board(const char *profile, const char *chip, char **nand)
 {
     g_autofree char *dir = g_dir_make_tmp("best15xx-XXXXXX", NULL);
     g_autofree char *image = NULL;
+    g_autofree char *hub = NULL;
     uint8_t header[4096] = { 0 };
     QTestState *qts;
     int fd = g_file_open_tmp("best15xx-nand-XXXXXX", nand, NULL);
@@ -39,18 +40,25 @@ static QTestState *init_codec(bool wide, char **nand)
     snprintf((char *)header + 0x100, 256,
              "CHIP=%s\nFLASH_BASE=0x2C000000\nFLASH_NC_BASE=0x28000000\n"
              "OTA_CODE_OFFSET=0x100000\nFLASH_SIZE=0x800000\n",
-             wide ? "best1502x" : "best1503");
+             chip);
     stl_le_p(header + sizeof(header) - 4, 0x28100000);
     g_assert_true(g_file_set_contents(image, (char *)header, sizeof(header),
                                       NULL));
+    if (g_str_has_prefix(chip, "best1502")) {
+        hub = g_build_filename(dir, "vela_sensor.bin", NULL);
+        g_assert_true(g_file_set_contents(hub, "SENS", 4, NULL));
+    }
     qts = qtest_initf("-M miwear,profile=%s,nand-image='%s' -kernel '%s'",
-                      wide ? "o65" : "n66", *nand, image);
+                      profile, *nand, image);
+    if (hub) {
+        unlink(hub);
+    }
     unlink(image);
     rmdir(dir);
     return qts;
 }
 
-static QDict *get_pcm(QTestState *s, const char *property)
+static QDict *machine_dict(QTestState *s, const char *property)
 {
     QDict *reply = qtest_qmp(s,
         "{'execute':'qom-get','arguments':{'path':'/machine','property':%s}}",
@@ -75,7 +83,7 @@ static void feed(QTestState *s, int channels, const char *pcm, bool success)
 static void test_pcm_dma(void)
 {
     g_autofree char *nand = NULL;
-    QTestState *s = init_codec(false, &nand);
+    QTestState *s = init_board("n66", "best1503", &nand);
     QDict *status, *rx, *tx, *out;
 
     /* Short microphone input, followed by zero samples. */
@@ -103,7 +111,7 @@ static void test_pcm_dma(void)
     g_assert_cmphex(qtest_readl(s, RAM + 8), ==, 0);
     qtest_clock_step(s, 10000000);
     qtest_writel(s, CODEC, 0);
-    status = get_pcm(s, "pcm-status");
+    status = machine_dict(s, "pcm-status");
     rx = qdict_get_qdict(status, "microphone");
     tx = qdict_get_qdict(status, "playback");
     g_assert_cmpint(qdict_get_int(rx, "consumed"), ==, 2);
@@ -113,7 +121,7 @@ static void test_pcm_dma(void)
     g_assert_cmpint(qdict_get_int(tx, "frames"), ==, 2);
     g_assert_false(qdict_get_bool(tx, "active"));
     qobject_unref(status);
-    out = get_pcm(s, "pcm-output");
+    out = machine_dict(s, "pcm-output");
     g_assert_cmpstr(qdict_get_str(out, "pcm"), ==, "EDJUdg==");
     g_assert_cmpint(qdict_get_int(out, "rate"), ==, 16000);
     qobject_unref(out);
@@ -124,7 +132,7 @@ static void test_pcm_dma(void)
 static void test_pcm_queue(void)
 {
     g_autofree char *nand = NULL;
-    QTestState *s = init_codec(true, &nand);
+    QTestState *s = init_board("o65", "best1502x", &nand);
     QDict *status, *rx, *reply;
     g_autofree uint8_t *zeroes = g_malloc0(256 * 1024);
     g_autofree char *full = g_base64_encode(zeroes, 256 * 1024);
@@ -140,7 +148,7 @@ static void test_pcm_queue(void)
     qtest_writel(s, CODEC, 7); /* mono */
     qtest_clock_step(s, 5000000);
     g_assert_cmphex(qtest_readw(s, FIFO), ==, 0);
-    status = get_pcm(s, "pcm-status");
+    status = machine_dict(s, "pcm-status");
     rx = qdict_get_qdict(status, "microphone");
     g_assert_cmpint(qdict_get_int(rx, "submitted"), ==, 2);
     g_assert_cmpint(qdict_get_int(rx, "consumed"), ==, 0);
@@ -156,7 +164,7 @@ static void test_pcm_queue(void)
     /* The right channel of an in-flight frame survives queue clearing. */
     g_assert_cmphex(qtest_readw(s, FIFO), ==, 0xfffe);
     g_assert_cmphex(qtest_readl(s, FIFO), ==, 0);
-    status = get_pcm(s, "pcm-status");
+    status = machine_dict(s, "pcm-status");
     rx = qdict_get_qdict(status, "microphone");
     g_assert_cmpint(qdict_get_int(rx, "discarded"), ==, 1);
     g_assert_cmpint(qdict_get_int(rx, "consumed"), ==, 1);
@@ -167,7 +175,7 @@ static void test_pcm_queue(void)
     feed(s, 2, "AAAAAA==", false);
     qtest_qom_set_bool(s, "/machine", "pcm-capture", true);
     qtest_system_reset(s);
-    status = get_pcm(s, "pcm-status");
+    status = machine_dict(s, "pcm-status");
     rx = qdict_get_qdict(status, "microphone");
     g_assert_cmpint(qdict_get_int(rx, "submitted"), ==, 0);
     g_assert_cmpint(qdict_get_int(qdict_get_qdict(rx, "queue"),
@@ -181,7 +189,7 @@ static void test_pcm_queue(void)
 static void test_pcm_capture(void)
 {
     g_autofree char *nand = NULL;
-    QTestState *s = init_codec(true, &nand);
+    QTestState *s = init_board("o65", "best1502x", &nand);
     QDict *out;
 
     /*
@@ -198,7 +206,7 @@ static void test_pcm_capture(void)
     qtest_writew(s, FIFO, 0x8000);
     qtest_writel(s, FIFO, 0x76543210);
     for (int i = 0; i < 2; i++) {
-        out = get_pcm(s, "pcm-output");
+        out = machine_dict(s, "pcm-output");
         g_assert_cmpint(qdict_get_int(out, "epoch"), ==, 1);
         g_assert_cmpint(qdict_get_int(out, "rate"), ==, 44100);
         g_assert_cmpint(qdict_get_int(out, "channels"), ==, 2);
@@ -214,7 +222,7 @@ static void test_pcm_capture(void)
     qtest_writel(s, FIFO, 0xff800001);
     qtest_qom_set_bool(s, "/machine", "pcm-capture", false);
     qtest_writel(s, FIFO, 0x234567);
-    out = get_pcm(s, "pcm-output");
+    out = machine_dict(s, "pcm-output");
     g_assert_cmpint(qdict_get_int(out, "epoch"), ==, 2);
     g_assert_cmpint(qdict_get_int(out, "bits"), ==, 24);
     g_assert_cmpint(qdict_get_int(out, "frame_bytes"), ==, 4);
@@ -227,7 +235,7 @@ static void test_pcm_capture(void)
 static void test_pcm_window(void)
 {
     g_autofree char *nand = NULL;
-    QTestState *s = init_codec(false, &nand);
+    QTestState *s = init_board("n66", "best1503", &nand);
     QDict *out;
     g_autofree uint8_t *bytes = NULL;
     size_t len;
@@ -256,7 +264,7 @@ static void test_pcm_window(void)
     for (int i = 0; i < 600; i++) {
         qtest_clock_step(s, 5000000);
     }
-    out = get_pcm(s, "pcm-output");
+    out = machine_dict(s, "pcm-output");
     g_assert_cmpint(qdict_get_int(out, "next"), ==, 132300);
     g_assert_cmpint(qdict_get_int(out, "first"), ==, 132300 - 131072);
     bytes = g_base64_decode(qdict_get_str(out, "pcm"), &len);
@@ -269,10 +277,137 @@ static void test_pcm_window(void)
     unlink(nand);
 }
 
+/* DesignWare DATA_CMD: bit 8 read, bit 9 stop, bit 10 repeated start. */
+static void i2c_write_reg(QTestState *s, uint32_t base, uint8_t reg, uint8_t data)
+{
+    qtest_writel(s, base + 0x10, reg);
+    qtest_writel(s, base + 0x10, 0x200 | data);
+}
+
+static uint32_t i2c_read_be(QTestState *s, uint32_t base, uint8_t reg,
+                            unsigned len)
+{
+    uint32_t result = 0;
+
+    qtest_writel(s, base + 0x10, reg);
+    for (unsigned i = 0; i < len; i++) {
+        qtest_writel(s, base + 0x10, 0x100 | (i == 0 ? 0x400 : 0) |
+                     (i + 1 == len ? 0x200 : 0));
+        result = result << 8 | (qtest_readl(s, base + 0x10) & 0xff);
+    }
+    return result;
+}
+
+static void test_w1150(void)
+{
+    g_autofree char *nand = NULL;
+    QTestState *s = init_board("n67", "best1503", &nand);
+    const uint32_t bus = 0x40063000;
+    QDict *reply, *status;
+
+    qtest_writel(s, bus + 4, 0x48);
+    qtest_writel(s, bus + 0x6c, 1);
+    i2c_write_reg(s, bus, 0x80, 0x65);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x3e, 1), ==, 0xe5);
+    reply = qtest_qmp(s, "{'execute':'qom-set', 'arguments':"
+        "{'path':'/machine','property':'light-adc','value':[8100,400]}}");
+    g_assert_true(qdict_haskey(reply, "return"));
+    qobject_unref(reply);
+
+    qtest_clock_step(s, 100000000);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x10, 1), ==, 0);
+    i2c_write_reg(s, bus, 2, 3);
+    i2c_write_reg(s, bus, 0, 2);
+    qtest_clock_step(s, 25000000);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x10, 1), ==, 0x80);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x13, 4), ==, 0x1fa40190);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x10, 1), ==, 0);
+    status = machine_dict(s, "sensor-status");
+    g_assert_cmpint(qdict_get_int(status, "light_samples"), ==, 1);
+    qobject_unref(status);
+
+    /* Watch 6 reads short exposures through a 9-bit count and a
+     * non-incrementing port. Verify gain tags and FIFO flush. */
+    i2c_write_reg(s, bus, 2, 0);
+    i2c_write_reg(s, bus, 0x60, 0x20);
+    qtest_clock_step(s, 100000000);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x64, 2), ==, 256);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x66, 4), ==, 0xefd2efd2);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x64, 2), ==, 254);
+    i2c_write_reg(s, bus, 0x68, 1);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x64, 2), ==, 0);
+    i2c_write_reg(s, bus, 0x60, 0x22);
+    qtest_clock_step(s, 192000);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x66, 4), ==, 0xefd2f190);
+    qtest_quit(s);
+    unlink(nand);
+}
+
+static void test_hub(const char *profile, const char *chip, uint32_t bus)
+{
+    g_autofree char *nand = NULL;
+    QTestState *s = init_board(profile, chip, &nand);
+    const uint32_t ap = 0x40000128, sens = 0x50000098;
+    QDict *reply, *status;
+
+    g_assert_cmphex(qtest_readl(s, 0x40160404) >> 15 & 31, ==, 4);
+    /* The sending CPU's data latch is raw pending at the peer.
+     * Enabling the mask delivers it, CLR posts DONE to the sender. */
+    qtest_writel(s, ap, 1 << 4);
+    g_assert_cmphex(qtest_readl(s, sens), ==, 1 << 16);
+    qtest_writel(s, sens, 1 << 8);
+    g_assert_cmphex(qtest_readl(s, sens) >> 24, ==, 1);
+    qtest_writel(s, ap + 4, 1 << 4);
+    g_assert_cmphex(qtest_readl(s, sens) >> 16, ==, 0);
+    g_assert_cmphex(qtest_readl(s, ap) & 1, ==, 1);
+    qtest_writel(s, ap + 4, 1);
+    g_assert_cmphex(qtest_readl(s, ap), ==, 0);
+
+    /* Both SENS variants have separate PSC interrupt masks. */
+    qtest_writel(s, 0x400850b0, 1 << 27);
+    g_assert_cmphex(qtest_readl(s, 0x40085080), ==, 0);
+    g_assert_cmphex(qtest_readl(s, 0x400850b0), ==, 1 << 27);
+
+    qtest_writel(s, bus + 4, 0x0e);
+    qtest_writel(s, bus + 0x6c, 1);
+    g_assert_cmphex(i2c_read_be(s, bus, 0, 2), ==, 0x480e);
+    reply = qtest_qmp(s, "{'execute':'qom-set', 'arguments':"
+        "{'path':'/machine','property':'motion-sample','value':"
+        "[0,0,1000,0,0,0,30000,-15000,45000]}}");
+    g_assert_true(qdict_haskey(reply, "return"));
+    qobject_unref(reply);
+    i2c_write_reg(s, bus, 0x31, 1);
+    qtest_clock_step(s, 10000000);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x11, 4), ==, 0x00c8ff9c);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x15, 2), ==, 300);
+    status = machine_dict(s, "sensor-status");
+    g_assert_cmpint(qdict_get_int(status, "mag_consumed"), ==, 0);
+    qobject_unref(status);
+    i2c_read_be(s, bus, 0x18, 1);
+    status = machine_dict(s, "sensor-status");
+    g_assert_cmpint(qdict_get_int(status, "mag_consumed"), ==, 1);
+    qobject_unref(status);
+    qtest_quit(s);
+    unlink(nand);
+}
+
+static void test_hub_x(void)
+{
+    test_hub("o65", "best1502x", 0x5000f000);
+}
+
+static void test_hub_p(void)
+{
+    test_hub("p65", "best1502p", 0x50006000);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best15xx/light/w1150", test_w1150);
+        qtest_add_func("/best15xx/sens/1502x", test_hub_x);
+        qtest_add_func("/best15xx/sens/1502p", test_hub_p);
         qtest_add_func("/best15xx/pcm/dma", test_pcm_dma);
         qtest_add_func("/best15xx/pcm/queue", test_pcm_queue);
         qtest_add_func("/best15xx/pcm/capture", test_pcm_capture);
