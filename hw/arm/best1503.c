@@ -85,6 +85,7 @@
 #define BEST1503_DMA0_IRQ         3
 #define BEST1503_DMA1_IRQ         4
 #define BEST1503_CODEC_RX_DMA_REQ 0
+#define BEST1503_CODEC_TX_DMA_REQ 1
 #define BEST1503_FLASH1_DMA_REQ   6
 /* best1502p：DMA1 外设表（p65 0x3C2E1EF8）0b 1c 0d ...，外设 28 在下标 1，
  * 数据口表同下标为 0x40500008 */
@@ -1017,14 +1018,20 @@ static void best1503_init(MachineState *machine, BesImage *img,
                                     BEST1503_FLASH1_DMA_REQ));
         }
 
-        /* 内部 CODEC 模拟麦克风 RX FIFO @0x40300000 → DMA0 请求线 0 */
+        /* Bidirectional FIFO at +0x1c uses AUDMA request lines 0/1. */
         {
             DeviceState *codec = qdev_new(TYPE_BES_CODEC);
+
+            qdev_prop_set_bit(codec, "best1502", is_1502);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(codec), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(codec), 0, BEST1503_CODEC_BASE);
             qdev_connect_gpio_out_named(codec, "dma-rx-req", 0,
-                                        qdev_get_gpio_in_named(dma[0], "dma-req",
-                                            BEST1503_CODEC_RX_DMA_REQ));
+                qdev_get_gpio_in_named(dma[0], "dma-req",
+                                       BEST1503_CODEC_RX_DMA_REQ));
+            qdev_connect_gpio_out_named(codec, "dma-tx-req", 0,
+                qdev_get_gpio_in_named(dma[0], "dma-req",
+                                       BEST1503_CODEC_TX_DMA_REQ));
+            wear_pcm_attach(BES_CODEC(codec)->pcm, OBJECT(machine));
         }
         if (is_1502x) {
             DeviceState *dump = qdev_new(TYPE_BES_BTDUMP);

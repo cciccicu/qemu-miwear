@@ -1,118 +1,241 @@
 /*
- * BES internal CODEC simulated microphone RX FIFO + DMA request source
+ * BES internal CODEC and AUDMA handshakes
  *
- * Emulates the CODEC MMIO window (@0x40300000 on best1503) with a deterministic
- * 16 kHz mono PCM16 sample stream pushed into the RX FIFO (@+0x01C) whenever
- * ADC (+0x080 bit 0) and RX DMA (+0x0BC bit 0) are enabled. Asserts the
- * dma-rx-req line to BES DMA0 request line 0 while samples are available.
+ * The transfer boundary is the digital FIFO, before DAC mixing or gain
+ * and after ADC processing. There is no host audio device. Virtual time
+ * paces the peripheral. Only real FIFO transfers consume or produce PCM.
  *
- * This code is licensed under the GPL version 2 or later.
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
-#include "qemu/timer.h"
 #include "hw/misc/bes_codec.h"
+#include "qemu/bitops.h"
+#include "qemu/timer.h"
 #include "trace.h"
 
-#define CODEC_REG_CTRL      0x000
-#define CODEC_REG_RX_FIFO   0x01C
-#define CODEC_REG_ADC_EN    0x080
+#define CODEC_CTRL       0x000
+#define CODEC_FLUSH      0x004
+#define CODEC_FIFO       0x01c
+#define CODEC_RX_MODE    0x040
+#define CODEC_TX_MODE    0x044
+#define CODEC_ADC        0x084
+#define CODEC_ECHO       0x098
+#define CODEC_DAC        0x0b0
+#define CODEC_RESAMPLE   0x0e4
+#define CODEC_TX_PHASE   0x0ec
+#define CODEC_RX_PHASE   0x0f0
 
-#define CODEC_TICK_NS       (10 * SCALE_MS)
-#define CODEC_TICK_SAMPLES  160 /* 16 kHz * 10 ms = 160 PCM16 samples */
+#define TICK_NS (5 * SCALE_MS)
 
-static void bes_codec_push_sample(BesCodecState *s, uint16_t sample)
+/*
+ * Resampler phases are 2.30, relative to the 24 MHz crystal. The
+ * 48 kHz family uses 24.576 MHz (TX ratio 1.024, RX reciprocal).
+ * The 44.1 kHz family uses 22.5792 MHz. Ignore small PLL adjustments;
+ * without a configured resampler assume the nominal 48 kHz family.
+ */
+static unsigned base_rate(BesCodecState *s, bool playback)
 {
-    if (s->fifo_count >= BES_CODEC_FIFO_CAP) {
+    uint32_t enable = BIT(playback ? 0 : (s->best1502 ? 4 : 3));
+    uint32_t phase = s->regs[(playback ? CODEC_TX_PHASE : CODEC_RX_PHASE) / 4];
+
+    if ((s->regs[CODEC_RESAMPLE / 4] & enable) && phase &&
+        (playback ? phase < BIT(30) : phase > BIT(30))) {
+        return 44100;
+    }
+    return 48000;
+}
+
+static WearPcmFormat adc_format(BesCodecState *s)
+{
+    static const unsigned divider[] = { 3, 6, 1, 0 };
+    uint32_t ctrl = s->regs[CODEC_CTRL / 4];
+    uint32_t mode = s->regs[CODEC_RX_MODE / 4];
+    unsigned map = extract32(ctrl, 2, s->best1502 ? 7 : 4);
+    unsigned microphones = s->best1502 ? 5 : 3;
+    unsigned ch, shift, reg, div, bypass;
+
+    if ((ctrl & 3) != 3 || !map) {
+        return (WearPcmFormat) { 0 };
+    }
+    /*
+     * All enabled channels share the FIFO sample clock. The last
+     * channel(s) have a different register layout for the echo path.
+     */
+    ch = ctz32(map);
+    if (ch < microphones) {
+        reg = s->regs[CODEC_ADC / 4 + ch];
+        shift = 4;
+    } else {
+        reg = s->regs[CODEC_ECHO / 4 + ch - microphones];
+        shift = s->best1502 ? 2 : 1;
+    }
+    div = divider[extract32(reg, shift, 2)];
+    bypass = ctpop32(extract32(reg, shift + 2, 3));
+    if (!div) {
+        return (WearPcmFormat) { 0 };
+    }
+    return (WearPcmFormat) {
+        .rate = (base_rate(s, false) << bypass) / div,
+        .channels = ctpop32(map),
+        .bits = mode & BIT(0) ? 16 : mode & BIT(2) ? 32 : 24,
+    };
+}
+
+static WearPcmFormat dac_format(BesCodecState *s)
+{
+    static const unsigned divider[] = { 2, 3, 4, 6, 1, 0, 0, 0 };
+    uint32_t ctrl = s->regs[CODEC_CTRL / 4];
+    uint32_t mode = s->regs[CODEC_TX_MODE / 4];
+    uint32_t reg = s->regs[CODEC_DAC / 4];
+    unsigned shift = s->best1502 ? 15 : 14;
+    unsigned div = divider[extract32(reg, shift, 3)];
+    unsigned bypass = ctpop32(extract32(reg, shift - 3, 3));
+
+    if (!(ctrl & BIT(0)) || !(ctrl & BIT(s->best1502 ? 9 : 6)) || !div) {
+        return (WearPcmFormat) { 0 };
+    }
+    return (WearPcmFormat) {
+        .rate = (base_rate(s, true) << bypass) / div,
+        .channels = mode & BIT(0) ? 2 : 1,
+        .bits = mode & BIT(2) ? 16 : mode & BIT(3) ? 32 : 24,
+    };
+}
+
+static void update_request(BesCodecFifo *f)
+{
+    /*
+     * Raising this line can run a complete DMA descriptor synchronously.
+     * Lower it in the MMIO handler on the final sample, including for
+     * circular DMA lists.
+     */
+    qemu_set_irq(f->request, f->dma && f->credits);
+}
+
+static void grant(BesCodecFifo *f, int64_t elapsed)
+{
+    uint64_t units;
+    unsigned frames;
+
+    if (!f->format.channels) {
         return;
     }
-    s->rx_fifo[s->fifo_tail] = sample;
-    s->fifo_tail = (s->fifo_tail + 1) % BES_CODEC_FIFO_CAP;
-    s->fifo_count++;
+    units = elapsed * f->format.rate + f->fraction;
+    frames = units / NANOSECONDS_PER_SECOND;
+    /*
+     * A word access may transfer two 16-bit samples. End each grant
+     * at both a frame and a word boundary and carry any remainder.
+     */
+    if (f->format.bits == 16 && (f->format.channels & 1)) {
+        frames &= ~1u;
+    }
+    f->fraction = units - (uint64_t)frames * NANOSECONDS_PER_SECOND;
+    /* Do not accumulate idle time into a burst when DMA resumes. */
+    f->credits = frames * f->format.channels;
+    update_request(f);
 }
 
-static uint16_t bes_codec_pop_sample(BesCodecState *s)
+static void bes_codec_tick(void *opaque)
 {
-    uint16_t v = 0;
-    if (s->fifo_count > 0) {
-        v = s->rx_fifo[s->fifo_head];
-        s->fifo_head = (s->fifo_head + 1) % BES_CODEC_FIFO_CAP;
-        s->fifo_count--;
-    }
-    return v;
-}
+    BesCodecState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t elapsed = MIN(now - s->last_tick, 4 * TICK_NS);
 
-static void bes_codec_rx_tick(void *opaque)
-{
-    BesCodecState *s = BES_CODEC(opaque);
-    int i;
-
-    if (!s->rx_enabled) {
-        return;
-    }
-    for (i = 0; i < CODEC_TICK_SAMPLES; i++) {
-        bes_codec_push_sample(s, s->sample_seq++);
-    }
-    if (s->fifo_count > 0) {
-        qemu_set_irq(s->dma_rx_req, 1);
-    }
-    if (s->rx_enabled) {
-        timer_mod(s->rx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + CODEC_TICK_NS);
+    s->last_tick = now;
+    grant(&s->rx, elapsed);
+    grant(&s->tx, elapsed);
+    if (s->rx.format.channels || s->tx.format.channels) {
+        timer_mod(s->timer, now + TICK_NS);
     }
 }
 
-static void bes_codec_update_rx(BesCodecState *s)
+static void configure(BesCodecState *s, bool playback, WearPcmFormat fmt,
+                      bool dma, bool flush)
 {
-    bool en = (s->regs[CODEC_REG_CTRL / 4] & 0x4u) &&
-              (s->regs[CODEC_REG_ADC_EN / 4] & 0x1Eu);
+    BesCodecFifo *f = playback ? &s->tx : &s->rx;
 
-    if (en && !s->rx_enabled) {
-        s->rx_enabled = true;
-        s->fifo_head = 0;
-        s->fifo_tail = 0;
-        s->fifo_count = 0;
-        s->sample_seq = 0;
-        timer_mod(s->rx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + CODEC_TICK_NS);
-    } else if (!en && s->rx_enabled) {
-        s->rx_enabled = false;
-        timer_del(s->rx_timer);
-        s->fifo_count = 0;
-        qemu_set_irq(s->dma_rx_req, 0);
+    if (flush || !wear_pcm_same(f->format, fmt)) {
+        f->credits = 0;
+        f->fraction = 0;
+        if (flush) {
+            wear_pcm_flush(s->pcm, playback);
+        }
+        wear_pcm_configure(s->pcm, playback, fmt);
+        f->format = fmt;
+    }
+    f->dma = dma;
+    update_request(f);
+}
+
+static void bes_codec_update(BesCodecState *s)
+{
+    uint32_t ctrl = s->regs[CODEC_CTRL / 4];
+    uint32_t flush = s->regs[CODEC_FLUSH / 4];
+    uint32_t tx_flush = BIT(s->best1502 ? 7 : 4);
+    uint32_t rx_dma = BIT(s->best1502 ? 11 : 8);
+
+    configure(s, false, adc_format(s), ctrl & rx_dma, flush & (tx_flush - 1));
+    configure(s, true, dac_format(s), ctrl & (rx_dma << 1), flush & tx_flush);
+    if (!s->rx.format.channels && !s->tx.format.channels) {
+        timer_del(s->timer);
+    } else if (!timer_pending(s->timer)) {
+        s->last_tick = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        timer_mod(s->timer, s->last_tick + TICK_NS);
     }
 }
 
 static uint64_t bes_codec_read(void *opaque, hwaddr offset, unsigned size)
 {
-    BesCodecState *s = BES_CODEC(opaque);
+    BesCodecState *s = opaque;
+    BesCodecFifo *f = &s->rx;
+    uint32_t value;
 
-    if (offset == CODEC_REG_RX_FIFO) {
-        uint16_t sample = bes_codec_pop_sample(s);
-        if (s->fifo_count == 0) {
-            qemu_set_irq(s->dma_rx_req, 0);
-        }
-        return sample;
+    if (offset != CODEC_FIFO) {
+        return extract32(s->regs[offset / 4], (offset & 3) * 8, size * 8);
     }
-    if (offset + 4 <= BES_CODEC_MMIO_SIZE) {
-        return s->regs[offset >> 2];
+    if (!f->credits) {
+        return 0;
     }
-    return 0;
+    value = wear_pcm_read(s->pcm);
+    f->credits--;
+    if (size == 4 && f->format.bits == 16 && f->credits) {
+        value |= wear_pcm_read(s->pcm) << 16;
+        f->credits--;
+    }
+    if (!f->credits) {
+        update_request(f);
+    }
+    return value;
 }
 
 static void bes_codec_write(void *opaque, hwaddr offset, uint64_t value,
                             unsigned size)
 {
-    BesCodecState *s = BES_CODEC(opaque);
+    BesCodecState *s = opaque;
+    BesCodecFifo *f = &s->tx;
+    uint32_t *reg = &s->regs[offset / 4];
 
-    if (offset != CODEC_REG_RX_FIFO) {
-        trace_bes_codec_config(offset, value);
+    if (offset == CODEC_FIFO) {
+        unsigned count = size == 4 && f->format.bits == 16 ? 2 : 1;
+
+        if (f->dma) {
+            count = MIN(count, f->credits);
+        }
+        for (unsigned i = 0; i < count; i++) {
+            wear_pcm_write(s->pcm, value >> (16 * i));
+        }
+        f->credits -= MIN(f->credits, count);
+        if (!f->credits) {
+            update_request(f);
+        }
+        return;
     }
-    if (offset + 4 <= BES_CODEC_MMIO_SIZE) {
-        s->regs[offset >> 2] = (uint32_t)value;
-    }
-    if (offset == CODEC_REG_CTRL || offset == CODEC_REG_ADC_EN) {
-        bes_codec_update_rx(s);
+    trace_bes_codec_config(offset, value);
+    *reg = deposit32(*reg, (offset & 3) * 8, size * 8, value);
+    if (offset < CODEC_RX_PHASE + 4) {
+        bes_codec_update(s);
     }
 }
 
@@ -128,23 +251,9 @@ static void bes_codec_reset(DeviceState *dev)
 {
     BesCodecState *s = BES_CODEC(dev);
 
-    s->rx_enabled = false;
-    if (s->rx_timer) {
-        timer_del(s->rx_timer);
-    }
     memset(s->regs, 0, sizeof(s->regs));
-    s->fifo_head = 0;
-    s->fifo_tail = 0;
-    s->fifo_count = 0;
-    s->sample_seq = 0;
-    qemu_set_irq(s->dma_rx_req, 0);
-}
-
-static void bes_codec_realize(DeviceState *dev, Error **errp)
-{
-    BesCodecState *s = BES_CODEC(dev);
-
-    s->rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bes_codec_rx_tick, s);
+    bes_codec_update(s);
+    wear_pcm_reset(s->pcm);
 }
 
 static void bes_codec_init(Object *obj)
@@ -154,14 +263,29 @@ static void bes_codec_init(Object *obj)
     memory_region_init_io(&s->iomem, obj, &bes_codec_ops, s, TYPE_BES_CODEC,
                           BES_CODEC_MMIO_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
-    qdev_init_gpio_out_named(DEVICE(obj), &s->dma_rx_req, "dma-rx-req", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->rx.request, "dma-rx-req", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->tx.request, "dma-tx-req", 1);
+    s->pcm = wear_pcm_new();
+    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bes_codec_tick, s);
 }
+
+static void bes_codec_finalize(Object *obj)
+{
+    BesCodecState *s = BES_CODEC(obj);
+
+    timer_free(s->timer);
+    wear_pcm_free(s->pcm);
+}
+
+static const Property bes_codec_props[] = {
+    DEFINE_PROP_BOOL("best1502", BesCodecState, best1502, false),
+};
 
 static void bes_codec_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
-    dc->realize = bes_codec_realize;
+    device_class_set_props(dc, bes_codec_props);
     device_class_set_legacy_reset(dc, bes_codec_reset);
 }
 
@@ -170,6 +294,7 @@ static const TypeInfo bes_codec_info = {
     .parent = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(BesCodecState),
     .instance_init = bes_codec_init,
+    .instance_finalize = bes_codec_finalize,
     .class_init = bes_codec_class_init,
 };
 
