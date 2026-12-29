@@ -171,13 +171,20 @@ static void bes_gnss_ready(void *opaque)
     }
 }
 
+/* A single PMU signal can power the receiver and release reset. */
+enum {
+    GNSS_ENABLE = 1,
+    GNSS_RESET_N = 2,
+};
+
 static void bes_gnss_pin(void *opaque, int n, int level)
 {
     BesGnss *s = opaque;
 
-    if (n == 0) {
+    if (n & GNSS_ENABLE) {
         ag3335_enable(s->chip, level);
-    } else {
+    }
+    if (n & GNSS_RESET_N) {
         ag3335_reset_n(s->chip, level);
     }
 }
@@ -192,8 +199,8 @@ static void bes_gnss_reset(void *opaque)
     }
 }
 
-void bes_gnss_init(BesMachineState *bms, DeviceState *gpio,
-                   const time_t *rtc_delta)
+void bes_gnss_init(BesMachineState *bms, DeviceState *gpio, int gpio_count,
+                   DeviceState *pmu, int pmu_base, const time_t *rtc_delta)
 {
     static const Ag3335Bus bus = {
         .utc = bes_gnss_utc,
@@ -211,10 +218,17 @@ void bes_gnss_init(BesMachineState *bms, DeviceState *gpio,
     s = bms->gnss = g_new0(BesGnss, 1);
     s->rtc_delta = rtc_delta;
     s->chip = ag3335_new(OBJECT(bms), &bus, s);
-    s->enable = qemu_allocate_irq(bes_gnss_pin, s, 0);
-    s->reset_n = qemu_allocate_irq(bes_gnss_pin, s, 1);
-    qdev_connect_gpio_out(gpio, board->gnss.enable, s->enable);
-    qdev_connect_gpio_out(gpio, board->gnss.reset_n, s->reset_n);
+    if (board->gnss.enable == board->gnss.reset_n) {
+        s->enable = qemu_allocate_irq(bes_gnss_pin, s,
+                                      GNSS_ENABLE | GNSS_RESET_N);
+    } else {
+        s->enable = qemu_allocate_irq(bes_gnss_pin, s, GNSS_ENABLE);
+        s->reset_n = qemu_allocate_irq(bes_gnss_pin, s, GNSS_RESET_N);
+        bes_connect_output(gpio, gpio_count, pmu, pmu_base,
+                           board->gnss.reset_n, s->reset_n);
+    }
+    bes_connect_output(gpio, gpio_count, pmu, pmu_base,
+                       board->gnss.enable, s->enable);
     if (board->gnss.type == BES_GNSS_UART) {
         s->uart = qemu_chardev_new(NULL, TYPE_BES_AG_UART, NULL, NULL,
                                    &error_fatal);

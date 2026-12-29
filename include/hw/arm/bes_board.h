@@ -239,8 +239,10 @@ char *bes_machine_tee_image(MachineState *ms);
  * -kernel firmware), NULL for none; g_free() it */
 char *bes_machine_sensor_image(MachineState *ms);
 
-void bes_gnss_init(BesMachineState *bms, DeviceState *gpio,
-                   const time_t *rtc_delta);
+void bes_connect_output(DeviceState *gpio, int gpio_count,
+                        DeviceState *pmu, int pmu_base, int pin, qemu_irq sink);
+void bes_gnss_init(BesMachineState *bms, DeviceState *gpio, int gpio_count,
+                   DeviceState *pmu, int pmu_base, const time_t *rtc_delta);
 void bes_gnss_spi(BesMachineState *bms, unsigned index, DeviceState *gpio,
                   DeviceState *controller);
 Chardev *bes_gnss_uart(BesMachineState *bms, unsigned index);

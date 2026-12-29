@@ -825,6 +825,7 @@ static const BesBoard bes_boards[] = {
     {
         .name = "n62", .desc = "Xiaomi Watch S3",
         .chip = "best1600", .product = "mijia.watch.n62",
+        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3 },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 6,
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
@@ -849,6 +850,7 @@ static const BesBoard bes_boards[] = {
     {
         .name = "n62lte", .desc = "Xiaomi Watch S3 eSIM",
         .chip = "best1600", .product = "mijia.watch.n62lte",
+        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3 },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 6,
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
@@ -873,6 +875,7 @@ static const BesBoard bes_boards[] = {
     {
         .name = "n62w", .desc = "Xiaomi Watch S3 Global",
         .chip = "best1600", .product = "mijia.watch.n62w",
+        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3 },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 6,
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
@@ -897,6 +900,7 @@ static const BesBoard bes_boards[] = {
     {
         .name = "n62car", .desc = "Xiaomi Watch S3 SU7 (N62CAR)",
         .chip = "best1600", .product = "mijia.watch.n62car",
+        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3 },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 6,
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
@@ -921,6 +925,7 @@ static const BesBoard bes_boards[] = {
     {
         .name = "n62cg", .desc = "Xiaomi Watch S3 SU7 (N62CG)",
         .chip = "best1600", .product = "mijia.watch.n62cg",
+        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3 },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 6,
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
@@ -945,6 +950,7 @@ static const BesBoard bes_boards[] = {
     {
         .name = "n62s", .desc = "Xiaomi Watch S4 Sport",
         .chip = "best1600", .product = "mijia.watch.n62s",
+        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3 },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 6,
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
@@ -976,6 +982,7 @@ static const BesBoard bes_boards[] = {
     {
         .name = "o62", .desc = "Xiaomi Watch S4",
         .chip = "best1600", .product = "mijia.watch.o62",
+        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3 },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 0,
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
@@ -1004,6 +1011,7 @@ static const BesBoard bes_boards[] = {
     {
         .name = "o62gl", .desc = "Xiaomi Watch S4 Global",
         .chip = "best1600", .product = "mijia.watch.o62gl",
+        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3 },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 0,
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
@@ -1032,6 +1040,7 @@ static const BesBoard bes_boards[] = {
     {
         .name = "o62lte", .desc = "Xiaomi Watch S4 eSIM",
         .chip = "best1600", .product = "mijia.watch.o62lte",
+        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3 },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 0,
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
@@ -1060,6 +1069,7 @@ static const BesBoard bes_boards[] = {
     {
         .name = "o63", .desc = "Xiaomi Watch S4 41mm",
         .chip = "best1600", .product = "miwear.watch.o63",
+        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3 },
         .panel_width = 466, .panel_height = 466, .panel_x_offset = 8,
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
@@ -1386,9 +1396,8 @@ static const BesBoard *bes_board_resolve(const char *profile,
     return NULL;
 }
 
-static void connect_panel_signal(DeviceState *gpio, int gpio_count,
-                                 DeviceState *pmu, int pmu_base,
-                                 int pin, qemu_irq sink)
+void bes_connect_output(DeviceState *gpio, int gpio_count,
+                        DeviceState *pmu, int pmu_base, int pin, qemu_irq sink)
 {
     if (pin >= 0 && pin < gpio_count) {
         qdev_connect_gpio_out(gpio, pin, sink);
@@ -1497,7 +1506,7 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                                                          board->touch.irq_gpio));
         }
         if (board->touch.reset_gpio >= 0) {
-            connect_panel_signal(gpio, gpio_count, pmu, pmu_base,
+            bes_connect_output(gpio, gpio_count, pmu, pmu_base,
                                  board->touch.reset_gpio,
                                  qdev_get_gpio_in_named(DEVICE(tp), "reset", 0));
         }
@@ -1549,7 +1558,7 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                                     qdev_get_gpio_in(gpio,
                                                      board->nfc.irq_gpio));
         if (board->nfc_ven_gpio >= 0) {
-            connect_panel_signal(gpio, gpio_count, pmu, pmu_base,
+            bes_connect_output(gpio, gpio_count, pmu, pmu_base,
                                  board->nfc_ven_gpio,
                                  qdev_get_gpio_in_named(DEVICE(nfc), "ven", 0));
         }

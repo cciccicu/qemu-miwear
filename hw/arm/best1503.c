@@ -1088,7 +1088,8 @@ static void best1503_init(MachineState *machine, BesImage *img,
     cp = best15xx_cp_init(machine, armv7m, cmu, cp_vtor, sysclk, refclk);
 
     if (sens_image) {
-        bes_gnss_init(bms, gpio, &BES_PMU(pmu)->rtc_delta);
+        bes_gnss_init(bms, gpio, BES_GPIO_PINS, NULL, 0,
+                      &BES_PMU(pmu)->rtc_delta);
         best1502_sens_init(machine, armv7m, aoncmu, gpio, psc, is_1502x,
                            sysclk, refclk);
     }
