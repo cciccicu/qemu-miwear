@@ -401,10 +401,103 @@ static void test_hub_p(void)
     test_hub("p65", "best1502p", 0x50006000);
 }
 
+#define GNSS_START 700000000
+#define GNSS_TICK 1000000000
+#define UART1 0x5000b000
+#define GPIO0 0x40081000
+#define GPIO1 0x40089000
+
+static void set_fix(QTestState *s, bool on)
+{
+    QDict *reply = qtest_qmp(s, on ?
+        "{'execute':'qom-set', 'arguments':{'path':'/machine',"
+        "'property':'gnss-fix','value':[-33868820,151209300,-9,680,2816]}}" :
+        "{'execute':'qom-set', 'arguments':{'path':'/machine',"
+        "'property':'gnss-fix','value':[]}}");
+
+    g_assert_true(qdict_haskey(reply, "return"));
+    qobject_unref(reply);
+}
+
+static void read_nmea(QTestState *s, char *data, size_t max)
+{
+    size_t n = 0;
+
+    while (n < max - 1) {
+        if (qtest_readl(s, UART1 + 0x18) & 0x10) {
+            qtest_clock_step(s, 10000);
+            if (qtest_readl(s, UART1 + 0x18) & 0x10) {
+                break;
+            }
+        }
+        data[n++] = qtest_readl(s, UART1) & 0xff;
+    }
+    data[n] = 0;
+    for (const char *p = data; *p; p += 5) {
+        uint8_t sum = 0;
+        char tail[8];
+
+        g_assert_cmpint(*p++, ==, '$');
+        while (*p && *p != '*') {
+            sum ^= *p++;
+        }
+        snprintf(tail, sizeof(tail), "*%02X\r\n", sum);
+        g_assert_true(g_str_has_prefix(p, tail));
+    }
+}
+
+static void test_gnss_uart(void)
+{
+    g_autofree char *nand = NULL;
+    QTestState *s = init_board("o65", "best1502x", &nand);
+    const unsigned enable = 1u << (59 - 32);
+    const unsigned reset = 1u << (42 - 32);
+    char data[1024];
+    QDict *status;
+
+    qtest_writel(s, UART1 + 0x30, 0x301);
+    qtest_writel(s, UART1 + 0x2c, 0x70);
+    qtest_writel(s, GPIO1 + 4, enable | reset);
+    qtest_writel(s, GPIO1, enable);
+    set_fix(s, true);
+    qtest_clock_step(s, GNSS_TICK);
+    read_nmea(s, data, sizeof(data));
+    g_assert_cmpstr(data, ==, "");
+    qtest_writel(s, GPIO1, reset);
+    qtest_clock_step(s, GNSS_START);
+    read_nmea(s, data, sizeof(data));
+    g_assert_true(g_str_has_prefix(data, "$PAIR011,1*"));
+    qtest_clock_step(s, GNSS_TICK);
+    read_nmea(s, data, sizeof(data));
+    g_assert_nonnull(strstr(data, "$GNGGA,"));
+    g_assert_nonnull(strstr(data, ",3352.12920,S,15112.55800,E,1,08,0.9,-0.9,M"));
+    g_assert_nonnull(strstr(data, "$GNRMC,"));
+    g_assert_nonnull(strstr(data, ",281.6,"));
+
+    set_fix(s, false);
+    qtest_clock_step(s, GNSS_TICK);
+    read_nmea(s, data, sizeof(data));
+    g_assert_nonnull(strstr(data, ",V,,,,,,,"));
+    g_assert_null(strstr(data, "3352."));
+    qtest_writel(s, GPIO1 + 0xc, enable);
+    qtest_clock_step(s, GNSS_TICK);
+    read_nmea(s, data, sizeof(data));
+    g_assert_cmpstr(data, ==, "");
+    status = machine_dict(s, "sensor-status");
+    g_assert_false(qdict_get_bool(status, "gnss_powered"));
+    g_assert_false(qdict_get_bool(status, "gnss_signal"));
+    g_assert_cmpint(qdict_get_int(status, "gnss_samples"), ==, 1);
+    g_assert_cmpint(qdict_get_int(status, "gnss_starts"), ==, 1);
+    qobject_unref(status);
+    qtest_quit(s);
+    unlink(nand);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best15xx/gnss/uart", test_gnss_uart);
         qtest_add_func("/best15xx/light/w1150", test_w1150);
         qtest_add_func("/best15xx/sens/1502x", test_hub_x);
         qtest_add_func("/best15xx/sens/1502p", test_hub_p);
