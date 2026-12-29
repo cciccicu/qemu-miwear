@@ -200,10 +200,11 @@ static TranslationBlock *tb_htable_lookup(CPUState *cpu, TCGTBCPUState s)
     tb_page_addr_t phys_pc;
     struct tb_desc desc;
     uint32_t h;
+    void *host;
 
-    desc.s = s;
     desc.env = cpu_env(cpu);
-    phys_pc = get_page_addr_code(desc.env, s.pc);
+    phys_pc = get_tb_code_addr(desc.env, s.pc, &host, &s.cflags);
+    desc.s = s;
     if (phys_pc == -1) {
         return NULL;
     }
@@ -249,8 +250,8 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, TCGTBCPUState s)
     }
 
     tb = tb_htable_lookup(cpu, s);
-    if (tb == NULL) {
-        return NULL;
+    if (!tb || (tb_cflags(tb) & CF_SUBPAGE)) {
+        return tb;
     }
 
     jc->array[hash].pc = s.pc;
@@ -979,10 +980,12 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
                  * We add the TB in the virtual pc hash table
                  * for the fast lookup
                  */
-                h = tb_jmp_cache_hash_func(s.pc);
-                jc = cpu->tb_jmp_cache;
-                jc->array[h].pc = s.pc;
-                qatomic_set(&jc->array[h].tb, tb);
+                if (!(tb_cflags(tb) & CF_SUBPAGE)) {
+                    h = tb_jmp_cache_hash_func(s.pc);
+                    jc = cpu->tb_jmp_cache;
+                    jc->array[h].pc = s.pc;
+                    qatomic_set(&jc->array[h].tb, tb);
+                }
             }
 
 #ifndef CONFIG_USER_ONLY
@@ -990,9 +993,10 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
              * We don't take care of direct jumps when address mapping
              * changes in system emulation.  So it's not safe to make a
              * direct jump to a TB spanning two pages because the mapping
-             * for the second page can change.
+             * for the second page can change. Subpage destinations
+             * likewise need a new fetch probe on every entry.
              */
-            if (tb_page_addr1(tb) != -1) {
+            if (tb_page_addr1(tb) != -1 || (tb_cflags(tb) & CF_SUBPAGE)) {
                 last_tb = NULL;
             }
 #endif

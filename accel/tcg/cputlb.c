@@ -1534,14 +1534,14 @@ void *tlb_vaddr_to_host(CPUArchState *env, vaddr addr,
  * Return a ram_addr_t for the virtual address for execution.
  *
  * Return -1 if we can't translate and execute from an entire page
- * of RAM.  This will force us to execute by loading and translating
- * one insn at a time, without caching.
+ * of RAM, unless the caller supports fetch-checked single instructions
+ * on a smaller granule. Never cache code from MMIO.
  *
  * NOTE: This function will trigger an exception if the page is
  * not executable.
  */
-tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
-                                        void **hostp)
+tb_page_addr_t get_tb_code_addr(CPUArchState *env, vaddr addr, void **hostp,
+                                uint32_t *cflags)
 {
     CPUTLBEntryFull *full;
     void *p;
@@ -1556,11 +1556,32 @@ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
     }
 
     if (full->lg_page_size < TARGET_PAGE_BITS) {
-        *hostp = NULL;
-        return -1;
+        CPUState *cpu = env_cpu(env);
+
+        /*
+         * probe_access_internal has checked this fetch and supplied a
+         * direct RAM pointer. With a known instruction granule the same
+         * physical TB can be reused after the next successful probe.
+         * Keep special executions (stepping, watchpoints, etc.) and
+         * second-page lookups on the uncached path.
+         */
+        if (!cflags || !cpu->tcg_insn_in_granule ||
+            (*cflags & (CF_COUNT_MASK | CF_NOIRQ | CF_MEMI_ONLY |
+                        CF_SINGLE_STEP | CF_BP_PAGE | CF_STEP_ATOMIC)) ||
+            !cpu->tcg_insn_in_granule(addr)) {
+            *hostp = NULL;
+            return -1;
+        }
+        *cflags |= CF_SUBPAGE | CF_NO_GOTO_TB | CF_NO_GOTO_PTR | 1;
     }
 
     return qemu_ram_addr_from_host_nofail(p);
+}
+
+tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
+                                        void **hostp)
+{
+    return get_tb_code_addr(env, addr, hostp, NULL);
 }
 
 /* Load/store with atomicity primitives. */

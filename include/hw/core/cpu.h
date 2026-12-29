@@ -415,6 +415,9 @@ struct qemu_work_item;
  *   See TranslationBlock::TCG CF_CLUSTER_MASK.
  * @start_powered_off: Indicates whether the CPU starts in powered-off state.
  * @tcg_cflags: Pre-computed cflags for this cpu.
+ * @tcg_insn_in_granule: Optional board guarantee that all bytes of a
+ *   single instruction at this PC share one translation and protection
+ *   granule. This never authorizes a fetch. NULL disables subpage TBs.
  * @nr_threads: Number of threads within this CPU core.
  * @thread: Host thread details, only live once @created is #true
  * @sem: WIN32 only semaphore used only for qtest
@@ -558,6 +561,7 @@ struct CPUState {
     int cpu_index;
     int cluster_index;
     uint32_t tcg_cflags;
+    bool (*tcg_insn_in_granule)(vaddr pc);
     uint32_t halted;
     int32_t exception_index;
 

@@ -91,6 +91,21 @@ void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr);
 tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
                                         void **hostp);
 
+#ifndef CONFIG_USER_ONLY
+/*
+ * Initial instruction only. May set CF_SUBPAGE, in which case the result
+ * is usable for one instruction and must never go into a virtual-PC cache.
+ */
+tb_page_addr_t get_tb_code_addr(CPUArchState *env, vaddr addr, void **hostp,
+                                uint32_t *cflags);
+#else
+static inline tb_page_addr_t get_tb_code_addr(CPUArchState *env, vaddr addr,
+                                              void **hostp, uint32_t *cflags)
+{
+    return get_page_addr_code_hostp(env, addr, hostp);
+}
+#endif
+
 /**
  * get_page_addr_code()
  * @env: CPUArchState
