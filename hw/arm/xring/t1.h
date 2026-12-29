@@ -203,7 +203,7 @@ struct XRingState {
     CharFrontend serial;
     XRingUART uart[2];
     XRingRadio *radio;
-    struct XRingHaptic *haptic;
+    Object *haptic;
     struct XRingLight *light;
     struct XRingMerak *merak;
     uint64_t te_hash, te_failed, trng_fills;

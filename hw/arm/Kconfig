@@ -4,6 +4,7 @@ config BES_BOARD
     select PL022
     select DPS310
     select MSPC120
+    select AW86225
 
 config BEST1503
     bool
@@ -801,6 +802,7 @@ config ARMSSE
 config XRING_T1
     bool
     select MSPC120
+    select AW86225
     default y
     depends on ARM && TCG
     select ARM_V7M
