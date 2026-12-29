@@ -17,6 +17,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 #include "hw/misc/bes_ispi.h"
+#include "hw/misc/aw86225.h"
 #include "hw/arm/bes_board.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/input/gpio_keys.h"
@@ -567,6 +568,7 @@ static const BesBoard bes_boards[] = {
         .panel_x_offset = 24,
         .dsi_panel_id = 0x200135,
         .charger = { TYPE_SY6103X, 1, 0x07, -1 },
+        .haptic = { TYPE_AW86225, 1, 0x58, -1 },
         .light = { "w1150.als", 2, 0x48, -1 },
         .touch = { .type = TYPE_ZINITIX_TS, .bus = 2, .addr = 0x20,
                    .irq_gpio = 40, .reset_gpio = 71, .part_no = 0x3501,
@@ -625,6 +627,7 @@ static const BesBoard bes_boards[] = {
         .charger = { TYPE_SY6103X, 0, 0x07, -1 },
         /* W1150 on I2C5 at 0x48 (sub_C4DEE58 / sub_C4EE348); without it the
          * probe's error path frees a static pointer and asserts */
+        .haptic = { TYPE_AW86225, 4, 0x58, -1 },
         .light = { "w1150.als", 5, 0x48, -1 },
         /* touch (sub_C4DE8BC): Zinitix on I2C5 at 0x20, interrupt pin
          * 0x10C4C = GPIO 76, reset 0x1404D = GPIO 77; Hynitron fallback.
@@ -693,6 +696,7 @@ static const BesBoard bes_boards[] = {
         .panel_width = 432, .panel_height = 514, .panel_x_offset = 24,
         .dsi_panel_id = 0x200145, .lcd_te_gpio = 65,
         .charger = { TYPE_SY6103X, 0, 0x07, -1 },
+        .haptic = { TYPE_AW86225, 4, 0x58, -1 },
         .light = { "w1150.als", 5, 0x48, -1 },
         .touch = { .type = TYPE_ZINITIX_TS, .bus = 5, .addr = 0x20,
                    .irq_gpio = 76, .reset_gpio = 77,
@@ -808,6 +812,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
@@ -831,6 +836,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
@@ -854,6 +860,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
@@ -877,6 +884,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
@@ -900,6 +908,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106a,
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
@@ -923,6 +932,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 1, .nfc_fw_version = 0x106e,
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
@@ -953,6 +963,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
@@ -980,6 +991,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
@@ -1007,6 +1019,7 @@ static const BesBoard bes_boards[] = {
         .lcd_te_gpio = 47, .icna = true,
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
@@ -1035,6 +1048,7 @@ static const BesBoard bes_boards[] = {
         .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
         .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
         /* HX322W: AP checks register 0 both before and after driver init. */
+        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
         .light = { "hx322x", 1, 0x2b, -1, .part_no = 0x73 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
@@ -1367,6 +1381,17 @@ static void connect_panel_signal(DeviceState *gpio, int gpio_count,
     }
 }
 
+static void bes_haptic_status(Object *obj, Visitor *v, const char *name,
+                              void *opaque, Error **errp)
+{
+    QDict *d = qdict_new();
+    QObject *out = QOBJECT(d);
+
+    aw86225_status(BES_MACHINE(obj)->haptic, d);
+    visit_type_any(v, name, &out, errp);
+    qobject_unref(out);
+}
+
 static I2CSlave *bes_add_sensor(I2CBus *bus, const BesBoardI2C *chip)
 {
     I2CSlave *dev = i2c_slave_new(chip->type, chip->addr);
@@ -1459,6 +1484,15 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                                  board->touch.reset_gpio,
                                  qdev_get_gpio_in_named(DEVICE(tp), "reset", 0));
         }
+    }
+
+    if (board->haptic.type) {
+        const BesBoardI2C *h = &board->haptic;
+
+        bms->haptic = OBJECT(i2c_slave_create_simple(i2c_bus[h->bus],
+                                                    h->type, h->addr));
+        object_property_add(OBJECT(bms), "haptic-status", "any",
+                            bes_haptic_status, NULL, NULL, NULL);
     }
 
     if (board->light.type) {

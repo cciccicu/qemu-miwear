@@ -24,6 +24,8 @@ struct AW86225State {
     uint8_t wave, gain;
     uint64_t written, readback, effects, completed, errors;
     int64_t duration;
+    int64_t start_us, elapsed_us;
+    uint64_t stopped;
 };
 
 enum {
@@ -47,13 +49,25 @@ enum {
     AW_REVISION = 0x64,
 };
 
+/* Finish a RAM effect once. Continuous calibration is not a vibration. */
+static void haptic_end_effect(AW86225State *h, bool stopped)
+{
+    if (h->reg[AW_STATE] != 7) {
+        return;
+    }
+    h->elapsed_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) - h->start_us;
+    if (stopped) {
+        h->stopped++;
+    } else {
+        h->completed++;
+    }
+}
+
 static void haptic_done(void *opaque)
 {
     AW86225State *h = opaque;
 
-    if (h->reg[AW_STATE] == 7) {
-        h->completed++;
-    }
+    haptic_end_effect(h, false);
     h->reg[AW_STATE] = 0;
     h->reg[AW_SYSINT] |= BIT(0);
 }
@@ -61,6 +75,7 @@ static void haptic_done(void *opaque)
 static void haptic_standby(AW86225State *h)
 {
     timer_del(&h->timer);
+    haptic_end_effect(h, true);
     h->reg[AW_STATE] = 0;
 }
 
@@ -116,6 +131,8 @@ static void haptic_start(AW86225State *h)
         h->reg[AW_STATE] = 7;
         h->duration = duration < 0 ? -1 : duration / SCALE_US;
         h->effects++;
+        h->start_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
+        h->elapsed_us = 0;
         h->wave = h->reg[AW_SEQUENCE] & 0x7f;
         h->gain = h->reg[AW_GAIN];
         break;
@@ -270,11 +287,12 @@ static void haptic_power_on(Object *obj, ResetType type)
 {
     AW86225State *h = AW86225(obj);
 
+    haptic_reset(h);
     h->addr = h->wave = h->gain = 0;
     h->pointer = false;
     h->duration = 0;
     h->written = h->readback = h->effects = h->completed = h->errors = 0;
-    haptic_reset(h);
+    h->start_us = h->elapsed_us = h->stopped = 0;
 }
 
 static void haptic_finalize(Object *obj)
@@ -307,7 +325,15 @@ DEFINE_TYPES(haptic_types)
 void aw86225_status(Object *obj, QDict *d)
 {
     AW86225State *h = AW86225(obj);
+    bool active = h->reg[AW_STATE] == 7;
+    int64_t elapsed = active
+        ? qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) - h->start_us
+        : h->elapsed_us;
 
+    qdict_put_bool(d, "haptic_active", active);
+    qdict_put_int(d, "haptic_stopped", h->stopped);
+    qdict_put_int(d, "haptic_start_us", h->start_us);
+    qdict_put_int(d, "haptic_elapsed_us", elapsed);
     qdict_put_int(d, "haptic_ram_bytes", h->written);
     qdict_put_int(d, "haptic_ram_reads", h->readback);
     qdict_put_int(d, "haptic_effects", h->effects);

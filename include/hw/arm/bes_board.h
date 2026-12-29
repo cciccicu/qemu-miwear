@@ -108,6 +108,7 @@ typedef struct BesBoard {
 
     BesModemPins modem;         /* UWS6121 on UART1 if populated */
     BesBoardI2C touch;
+    BesBoardI2C haptic;         /* actuator controller */
     BesBoardI2C light;          /* ambient light / PPG front end, -1 irq */
     BesBoardI2C nfc;
     BesBoardI2C gauge;          /* battery fuel gauge */
@@ -209,6 +210,7 @@ struct BesMachineState {
     uint8_t battery_level;
     bool battery_charging;
     BesBatteryLinks battery;
+    Object *haptic;
     Object *imu_input, *mag_input;
     BesAnalogInput baro_input, light_input;
 };
