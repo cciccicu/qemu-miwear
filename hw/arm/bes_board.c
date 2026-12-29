@@ -637,6 +637,7 @@ static const BesBoard bes_boards[] = {
         .panel_x_offset = 24,
         /* rm690c0 "vsn p01" (lcd probe sub_C4DE4DC accepts 0x200135/45,
          * 0x200235/45 for rm690c0, 0x3001xx for icna3312) */
+        .lcd_reset_gpio = 64,
         .dsi_panel_id = 0x200145,
         /* charger probe sub_C4DE158: I2C0 0x07, SY6103X then SC7061 */
         .charger = { TYPE_SY6103X, 0, 0x07, -1 },
@@ -715,6 +716,7 @@ static const BesBoard bes_boards[] = {
                  .irq_gpio = 71, .chip_id = 0x26 },
         .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
         .panel_width = 432, .panel_height = 514, .panel_x_offset = 24,
+        .lcd_reset_gpio = 64,
         .dsi_panel_id = 0x200145, .lcd_te_gpio = 65,
         .charger = { TYPE_SY6103X, 0, 0x07, -1 },
         .haptic = { TYPE_AW86225, 4, 0x58, -1 },
@@ -1454,6 +1456,11 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
 {
     const BesBoard *board = bms->board;
 
+    if (board->lcd_reset_gpio) {
+        bes_connect_output(gpio, gpio_count, pmu, pmu_base,
+                           board->lcd_reset_gpio,
+                           qdev_get_gpio_in_named(lcdc, "reset-n", 0));
+    }
     if (board->touch.type) {
         I2CSlave *tp = i2c_slave_new(board->touch.type,
                                      board->touch.addr);

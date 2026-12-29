@@ -108,6 +108,7 @@ typedef struct BesBoard {
     uint32_t panel_width;
     uint32_t panel_height;
     unsigned id_gpio;           /* assembly strap tied high, 0 = none */
+    int lcd_reset_gpio;         /* active low, 0 = not wired */
     int lcd_te_gpio;            /* tearing-effect line, -1 = none */
     /* GRAM column / row where the visible area starts (CASET / RASET of a
      * full-screen frame), 0 for panels whose GRAM is the visible area */

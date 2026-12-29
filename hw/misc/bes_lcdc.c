@@ -114,6 +114,7 @@ struct BesLcdcState {
     uint32_t frame_us;          /* QSPI transfer time of one frame */
     bool primary_output;
     uint64_t last_frame_ms;     /* host wall clock at last guest transfer */
+    bool reset_low;
     bool sleeping;
     bool display_on;
     bool idle_mode;
@@ -239,6 +240,10 @@ static void bes_lcdc_te_update(BesLcdcState *s)
 static void bes_lcdc_dcs(BesLcdcState *s, uint8_t dcs, uint32_t p)
 {
     bool was_visible = bes_lcdc_panel_visible(s);
+
+    if (s->reset_low) {
+        return;
+    }
 
     switch (dcs) {
     case DCS_SLPIN:
@@ -507,27 +512,44 @@ static const GraphicHwOps bes_lcdc_gfx_ops = {
     .invalidate = bes_lcdc_invalidate,
 };
 
-static void bes_lcdc_reset(DeviceState *dev)
+/* A panel reset leaves the LCDC transfer, IRQ and host timestamp intact. */
+static void bes_lcdc_panel_defaults(BesLcdcState *s)
 {
-    BesLcdcState *s = BES_LCDC(dev);
-
-    memset(s->regs, 0, sizeof(s->regs));
     s->sleeping = true;
     s->idle_mode = false;
     s->display_on = false;
-    s->last_frame_ms = 0;
     s->te_on = false;
     s->win_x0 = 0;
     s->win_y0 = 0;
     s->win_x1 = s->panel_w - 1;
     s->win_y1 = s->panel_h - 1;
-    s->frame_busy = false;
     s->te_high = false;
     memset(s->gram, 0, s->panel_w * s->panel_h * 4);
     bes_lcdc_show(s, 0, 0, s->panel_w, s->panel_h);
     timer_del(s->te_timer);
-    timer_del(s->frame_timer);
     qemu_irq_lower(s->te);
+}
+
+static void bes_lcdc_reset_pin(void *opaque, int pin, int level)
+{
+    BesLcdcState *s = BES_LCDC(opaque);
+
+    if (!level && !s->reset_low) {
+        bes_lcdc_panel_defaults(s);
+    }
+    s->reset_low = !level;
+}
+
+static void bes_lcdc_reset(DeviceState *dev)
+{
+    BesLcdcState *s = BES_LCDC(dev);
+
+    memset(s->regs, 0, sizeof(s->regs));
+    s->reset_low = false;
+    s->frame_busy = false;
+    s->last_frame_ms = 0;
+    timer_del(s->frame_timer);
+    bes_lcdc_panel_defaults(s);
 }
 
 static void bes_lcdc_realize(DeviceState *dev, Error **errp)
@@ -552,6 +574,7 @@ static void bes_lcdc_init(Object *obj)
     object_property_add_bool(obj, "panel-visible", bes_lcdc_get_visible, NULL);
     object_property_add_uint64_ptr(obj, "last-frame-ms", &s->last_frame_ms,
                                    OBJ_PROP_FLAG_READ);
+    qdev_init_gpio_in_named(DEVICE(obj), bes_lcdc_reset_pin, "reset-n", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->te, "te", 1);
 }
 

@@ -493,10 +493,50 @@ static void test_gnss_uart(void)
     unlink(nand);
 }
 
+#define GPIO2 0x4008a000
+#define LCDC  0x40200000
+#define DSI   0x40230000
+
+static void dsi_write(QTestState *s, uint32_t header)
+{
+    qtest_writel(s, DSI + 0x18, header);
+    qtest_writel(s, DSI + 0x14, 0x40005);
+}
+
+static void test_panel_reset(void)
+{
+    g_autofree char *nand = NULL;
+    QTestState *s = init_board("p65", "best1502p", &nand);
+
+    qtest_writel(s, GPIO2 + 4, 1);
+    qtest_writel(s, GPIO2, 1);
+    dsi_write(s, 0x1105); /* sleep out */
+    dsi_write(s, 0x2905); /* display on */
+    dsi_write(s, 0x3905); /* idle */
+    g_assert_true(qtest_qom_get_bool(s, "/machine/lcdc", "panel-visible"));
+    qtest_writel(s, LCDC + 0x224, 1);
+    qtest_writel(s, GPIO2 + 0xc, 1);
+    g_assert_false(qtest_qom_get_bool(s, "/machine/lcdc", "panel-visible"));
+    dsi_write(s, 0x1105);
+    dsi_write(s, 0x2905);
+    qtest_writel(s, GPIO2, 1);
+    g_assert_false(qtest_qom_get_bool(s, "/machine/lcdc", "panel-visible"));
+    g_assert_cmphex(qtest_readl(s, LCDC + 0x224) & 1, ==, 1);
+    qtest_clock_step(s, 10000000);
+    g_assert_cmphex(qtest_readl(s, LCDC + 0x224) & 1, ==, 0);
+    dsi_write(s, 0x2905);
+    g_assert_false(qtest_qom_get_bool(s, "/machine/lcdc", "panel-visible"));
+    dsi_write(s, 0x1105);
+    g_assert_true(qtest_qom_get_bool(s, "/machine/lcdc", "panel-visible"));
+    qtest_quit(s);
+    unlink(nand);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best15xx/display/reset", test_panel_reset);
         qtest_add_func("/best15xx/gnss/uart", test_gnss_uart);
         qtest_add_func("/best15xx/light/w1150", test_w1150);
         qtest_add_func("/best15xx/sens/1502x", test_hub_x);
