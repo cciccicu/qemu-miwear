@@ -319,6 +319,7 @@ static void best1600_init(MachineState *ms, BesImage *img, const BesBoard *board
     qdev_prop_set_bit(ispi, "best1600", true);
     bes_m55_gpadc(board, ispi);
     map_device(ispi, 0x5000a000);
+    map_device(qdev_new("bes-dwc2-device"), 0x50100000);
     sysbus_mmio_map(SYS_BUS_DEVICE(ispi), 1, 0x40009000);
     timer_block(ap, 0x50002000, 6000000, 24);
     timer_block(ap, 0x50003000, 6500000, 26);
