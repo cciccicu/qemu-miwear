@@ -98,12 +98,8 @@ static void send_ns(QTestState *s, uint16_t idx, const char *name,
     g_assert_cmpuint(qtest_readw(s, TX + USED + 2), ==, idx);
 }
 
-static void test_media_client(void)
+static void init_audio(QTestState *s)
 {
-    const char *name = "sk:md:audio:2";
-    QTestState *s = init_board("");
-    uint8_t reply[NS_LEN];
-
     qtest_writel(s, TABLE, 1);
     qtest_writel(s, TABLE + 4, 1);
     qtest_writel(s, TABLE + 16, VDEV - TABLE);
@@ -114,6 +110,87 @@ static void test_media_client(void)
     init_ring(s, 0, RX, RX_BUF, true);
     init_ring(s, 1, TX, TX_BUF, false);
     qtest_writew(s, RX + AVAIL + 2, 1);
+}
+
+static void test_audio_fs(void)
+{
+    QTestState *s = init_board("");
+    const char *name = "rpmsgfs-test";
+    uint64_t cookie = 0x0102030405060708ULL;
+    uint8_t msg[144] = { 0 };
+
+    init_audio(s);
+    /* No acknowledgment extension negotiated yet. */
+    send_ns(s, 1, name, 0);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 0);
+    send_ns(s, 2, name, 1);
+    qtest_writel(s, VDEV + 16, 3); /* NS and ACK */
+    send_ns(s, 3, name, 0);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 1);
+    g_assert_cmpuint(qtest_readl(s, RX_BUF + 4), ==, 53);
+    g_assert_cmpuint(qtest_readl(s, RX_BUF + 48), ==, 1030);
+    g_assert_cmpuint(qtest_readl(s, RX_BUF + 52), ==, 2);
+
+    stl_le_p(msg, 1030);
+    stl_le_p(msg + 4, 1030);
+    stw_le_p(msg + 12, 24);
+    stl_le_p(msg + 16, 1); /* OPEN */
+    stq_le_p(msg + 24, cookie);
+    qtest_writew(s, RX + AVAIL + 2, 2);
+    qtest_memwrite(s, TX_BUF, msg, sizeof(msg));
+    qtest_writew(s, TX + AVAIL + 2, 4);
+    qtest_writel(s, KICK, 1 << 4);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 2);
+    g_assert_cmpuint(qtest_readl(s, RX_BUF), ==, 1030);
+    g_assert_cmpuint(qtest_readl(s, RX_BUF + 4), ==, 1030);
+    g_assert_cmpuint(qtest_readw(s, RX_BUF + 12), ==, 16);
+    g_assert_cmpuint(qtest_readl(s, RX_BUF + 16), ==, 1);
+    g_assert_cmpint((int32_t)qtest_readl(s, RX_BUF + 20), ==, -2);
+    g_assert_cmphex(qtest_readq(s, RX_BUF + 24), ==, cookie);
+
+    /* No response to a truncated request, or after unbinding. */
+    qtest_writew(s, RX + AVAIL + 2, 3);
+    qtest_writew(s, TX_BUF + 12, 15);
+    qtest_writew(s, TX + AVAIL + 2, 5);
+    qtest_writel(s, KICK, 1 << 4);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 2);
+    /* The mount checks /proc/ by STAT before opening any file. */
+    stw_le_p(msg + 12, sizeof(msg) - 16);
+    stl_le_p(msg + 16, 20);
+    memcpy(msg + 120, "/proc/", 7);
+    qtest_memwrite(s, TX_BUF, msg, sizeof(msg));
+    qtest_writew(s, TX + AVAIL + 2, 6);
+    qtest_writel(s, KICK, 1 << 4);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 3);
+    g_assert_cmpuint(qtest_readw(s, RX_BUF + 12), ==, 108);
+    g_assert_cmpuint(qtest_readl(s, RX_BUF + 20), ==, 0);
+    g_assert_cmphex(qtest_readq(s, RX_BUF + 24), ==, cookie);
+    g_assert_cmphex(qtest_readl(s, RX_BUF + 36), ==, 0040555);
+
+    qtest_writew(s, RX + AVAIL + 2, 4);
+    memcpy(msg + 120, "/proc/irqs", 11);
+    qtest_memwrite(s, TX_BUF, msg, sizeof(msg));
+    qtest_writew(s, TX + AVAIL + 2, 7);
+    qtest_writel(s, KICK, 1 << 4);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 4);
+    g_assert_cmpint((int32_t)qtest_readl(s, RX_BUF + 20), ==, -2);
+
+    send_ns(s, 8, name, 1);
+    qtest_writew(s, RX + AVAIL + 2, 5);
+    qtest_memwrite(s, TX_BUF, msg, sizeof(msg));
+    qtest_writew(s, TX + AVAIL + 2, 9);
+    qtest_writel(s, KICK, 1 << 4);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 4);
+    qtest_quit(s);
+}
+
+static void test_media_client(void)
+{
+    const char *name = "sk:md:audio:2";
+    QTestState *s = init_board("");
+    uint8_t reply[NS_LEN];
+
+    init_audio(s);
     send_ns(s, 1, "rpmsg-sensor", 0);
     g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 0);
     send_ns(s, 2, name, 0);
@@ -445,6 +522,7 @@ int main(int argc, char **argv)
     if (qtest_has_machine("miwear")) {
         qtest_add_func("/best1600/sensor/optical", test_optical);
         qtest_add_func("/best1600/gnss/power", test_gnss_power);
+        qtest_add_func("/best1600/audio/filesystem", test_audio_fs);
         qtest_add_func("/best1600/audio/media-client", test_media_client);
         qtest_add_func("/best1600/bt/observation", test_bt_observation);
     }

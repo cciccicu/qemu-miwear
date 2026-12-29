@@ -6,8 +6,8 @@
  * a reader, all 8 AP buffers stay owned by the remote and a ninth
  * announcement blocks (O63). Release an individual descriptor only after
  * parsing it. Actively refuse stream connections to the absent media
- * daemon, just like a listener rejecting a new endpoint. Never claim a
- * successful connection or synthesize an RPC result.
+ * daemon. The other active client, RPMsgFS, requires a bound endpoint
+ * before even its first open. Expose an empty remote /proc directory.
  *
  * Wire formats: NuttX rptun_rsc_s, OpenAMP remoteproc.h and rpmsg.h,
  * virtio split queues. The AP is the driver. Shared SRAM layout on these
@@ -41,6 +41,13 @@
 #define NS_NAME_SIZE    32
 #define NS_CREATE       0
 #define NS_DESTROY      1
+#define NS_CREATE_ACK   2
+#define NS_ACK_FEATURE  BIT(1)
+#define NUTTX_ENOENT    2
+#define RPMSGFS_STAT    20
+#define FS_HEADER_SIZE  16
+#define FS_STAT_PATH    (FS_HEADER_SIZE + 88)
+#define FS_STAT_SIZE    (FS_STAT_PATH + 4)
 
 typedef struct BesAudioLink {
     MemoryRegion io;
@@ -50,11 +57,68 @@ typedef struct BesAudioLink {
     uint32_t set;
 } BesAudioLink;
 
-static void reject_socket(BesAudioLink *s, const char *name, uint32_t addr);
+static bool audio_send(BesAudioLink *s, uint32_t src, uint32_t dst,
+                       const uint8_t *data, uint16_t len);
 
-/* One RPMsg header followed by rpmsg_ns_msg. An endpoint announcement
- * does not establish a connection and needs no RPC reply. */
-static void audio_receive(BesAudioLink *s, const uint8_t *p, uint32_t size)
+/*
+ * NS_CREATE_ACK is negotiated by the NuttX OpenAMP extension. Local
+ * and remote address spaces are independent. Reuse the AP's dynamic
+ * endpoint number on the remote side for each RPMsgFS client.
+ */
+static bool audio_ns(BesAudioLink *s, const char *name, uint32_t addr,
+                     uint32_t flags)
+{
+    uint8_t msg[NS_NAME_SIZE + 8] = { 0 };
+
+    g_strlcpy((char *)msg, name, NS_NAME_SIZE);
+    stl_le_p(msg + NS_NAME_SIZE, addr);
+    stl_le_p(msg + NS_NAME_SIZE + 4, flags);
+    return audio_send(s, addr, RPMSG_NS_ADDR, msg, sizeof(msg));
+}
+
+/*
+ * The power manager opens /mnt/audio/irqs on charger transitions.
+ * NuttX fs/rpmsgfs/rpmsgfs_client.c waits synchronously for the server.
+ * The mount probes /proc/ repeatedly until STAT succeeds. This
+ * transport has no HiFi4 tasks, IRQs or wakelocks to export. Describe
+ * the empty mount root, then return -ENOENT for absent files. No paths
+ * are forwarded to the host. The request cookie is an opaque byte string.
+ *
+ * fs/rpmsgfs/rpmsgfs.h: packed 16-byte header, 88-byte stat_priv_s
+ * (mode at +4), then a union of fd and the variable-length pathname.
+ */
+static void audio_fs(BesAudioLink *s, uint32_t addr,
+                     const uint8_t *p, uint16_t len)
+{
+    uint8_t reply[FS_STAT_SIZE] = { 0 };
+    uint32_t command;
+
+    if (len < FS_HEADER_SIZE) {
+        qemu_log_mask(LOG_GUEST_ERROR, "bes.audio: short FS header\n");
+        return;
+    }
+    command = ldl_le_p(p);
+    if (!command || command > 22) {
+        qemu_log_mask(LOG_UNIMP, "bes.audio: FS command %u\n", command);
+        return;
+    }
+    memcpy(reply, p, FS_HEADER_SIZE);
+    if (command == RPMSGFS_STAT && len >= FS_STAT_PATH + sizeof("/proc/") &&
+        !memcmp(p + FS_STAT_PATH, "/proc/", sizeof("/proc/"))) {
+        stl_le_p(reply + 4, 0);
+        stl_le_p(reply + FS_HEADER_SIZE + 4, 0040555); /* S_IFDIR | r-x */
+        stw_le_p(reply + FS_HEADER_SIZE + 14, 1); /* nlink */
+        audio_send(s, addr, addr, reply, sizeof(reply));
+    } else {
+        stl_le_p(reply + 4, -NUTTX_ENOENT);
+        if (audio_send(s, addr, addr, reply, FS_HEADER_SIZE)) {
+            trace_bes_audio_fs_error(addr, command, len);
+        }
+    }
+}
+
+static void audio_receive(BesAudioLink *s, const uint8_t *p, uint32_t size,
+                          bool ns_ack)
 {
     uint32_t src, dst, addr, flags;
     uint16_t len;
@@ -67,11 +131,21 @@ static void audio_receive(BesAudioLink *s, const uint8_t *p, uint32_t size)
     src = ldl_le_p(p);
     dst = ldl_le_p(p + 4);
     len = lduw_le_p(p + 12);
+    if (len > size - 16) {
+        qemu_log_mask(LOG_GUEST_ERROR, "bes.audio: short RPMsg buffer\n");
+        return;
+    }
     if (dst != RPMSG_NS_ADDR) {
+        name = g_hash_table_lookup(s->services, GUINT_TO_POINTER(src));
+        if (ns_ack && dst == src && src >= 1024 && name &&
+            g_str_has_prefix(name, "rpmsgfs-")) {
+            audio_fs(s, src, p + 16, len);
+            return;
+        }
         qemu_log_mask(LOG_UNIMP, "bes.audio: unbound RPMsg address %u\n", dst);
         return;
     }
-    if (len != NS_NAME_SIZE + 8 || len > size - 16) {
+    if (len != NS_NAME_SIZE + 8) {
         qemu_log_mask(LOG_GUEST_ERROR, "bes.audio: bad NS length %u\n", len);
         return;
     }
@@ -102,12 +176,18 @@ static void audio_receive(BesAudioLink *s, const uint8_t *p, uint32_t size)
     trace_bes_audio_ns(addr, flags, name, g_hash_table_size(s->services));
     if (flags == NS_CREATE && (g_str_has_prefix(name, "sk:md:audio:") ||
                                g_str_has_prefix(name, "s:md:audio:"))) {
-        reject_socket(s, name, addr);
+        /* An active socket open wakes on unbind, without a handshake. */
+        if (audio_ns(s, name, addr, NS_DESTROY)) {
+            trace_bes_audio_reject(addr, name);
+        }
+    } else if (ns_ack && flags == NS_CREATE && addr >= 1024 &&
+               g_str_has_prefix(name, "rpmsgfs-")) {
+        audio_ns(s, name, addr, NS_CREATE_ACK);
     }
 }
 
 static bool audio_vring(BesAudioLink *s, const uint8_t *table,
-                        unsigned index, struct vring *ring)
+                        unsigned index, struct vring *ring, bool *ns_ack)
 {
     uint32_t off, da, align, num, used_offset, size;
     uint8_t *start;
@@ -125,6 +205,9 @@ static bool audio_vring(BesAudioLink *s, const uint8_t *table,
         ldl_le_p(vdev + 4) != VIRTIO_ID_RPMSG || vdev[25] != 2 ||
         !(vdev[24] & VIRTIO_CONFIG_S_DRIVER_OK)) {
         return false;
+    }
+    if (ns_ack) {
+        *ns_ack = ldl_le_p(vdev + 16) & NS_ACK_FEATURE;
     }
     vr = vdev + 28 + 20 * index;
     da = ldl_le_p(vr);
@@ -163,15 +246,8 @@ static void audio_publish(BesAudioLink *s, struct vring *ring, uint16_t used)
     }
 }
 
-/*
- * NuttX RPMsg sockets wait on the connection semaphore until the peer
- * connects or unbinds. Leaving an active open unanswered blocks the only
- * libuv worker on some APs (in particular, get MuteMode at boot) and thus
- * unrelated asynchronous property writes. Model an immediate close with
- * a name-service DESTROY, using the per-connection name. No handshake or
- * application payload is exchanged. Other services are passive adverts.
- */
-static void reject_socket(BesAudioLink *s, const char *name, uint32_t addr)
+static bool audio_send(BesAudioLink *s, uint32_t src, uint32_t dst,
+                       const uint8_t *data, uint16_t len)
 {
     uint8_t *base = memory_region_get_ram_ptr(s->ram);
     struct vring ring;
@@ -180,23 +256,23 @@ static void reject_socket(BesAudioLink *s, const char *name, uint32_t addr)
     uint64_t da;
     unsigned i, id;
     uint8_t *p;
-    enum { body = NS_NAME_SIZE + 8, size = 16 + body };
+    uint32_t size = 16 + len;
 
-    if (!audio_vring(s, base + TABLE_OFFSET, 0, &ring)) {
+    if (!audio_vring(s, base + TABLE_OFFSET, 0, &ring, NULL)) {
         qemu_log_mask(LOG_GUEST_ERROR, "bes.audio: invalid RX vring\n");
-        return;
+        return false;
     }
     used = lduw_le_p(&ring.used->idx);
     avail = lduw_le_p(&ring.avail->idx);
     if (avail == used || (uint16_t)(avail - used) > ring.num) {
         qemu_log_mask(LOG_GUEST_ERROR, "bes.audio: RX queue unavailable\n");
-        return;
+        return false;
     }
     i = used % ring.num;
     id = lduw_le_p(&ring.avail->ring[i]);
     if (id >= ring.num) {
         qemu_log_mask(LOG_GUEST_ERROR, "bes.audio: bad RX descriptor\n");
-        return;
+        return false;
     }
     desc = &ring.desc[id];
     da = ldq_le_p(&desc->addr);
@@ -205,22 +281,20 @@ static void reject_socket(BesAudioLink *s, const char *name, uint32_t addr)
         ldl_le_p(&desc->len) > AUDIO_RX_END - da ||
         ldl_le_p(&desc->len) < size) {
         qemu_log_mask(LOG_GUEST_ERROR, "bes.audio: invalid RX buffer\n");
-        return;
+        return false;
     }
 
     p = base + (da - SRAM_BASE);
-    memset(p, 0, size);
-    stl_le_p(p, addr);
-    stl_le_p(p + 4, RPMSG_NS_ADDR);
-    stw_le_p(p + 12, body);
-    g_strlcpy((char *)p + 16, name, NS_NAME_SIZE);
-    stl_le_p(p + 16 + NS_NAME_SIZE, addr);
-    stl_le_p(p + 20 + NS_NAME_SIZE, NS_DESTROY);
+    memset(p, 0, 16);
+    stl_le_p(p, src);
+    stl_le_p(p + 4, dst);
+    stw_le_p(p + 12, len);
+    memcpy(p + 16, data, len);
     memory_region_set_dirty(s->ram, da - SRAM_BASE, size);
     stl_le_p(&ring.used->ring[i].id, id);
     stl_le_p(&ring.used->ring[i].len, size);
     audio_publish(s, &ring, used + 1);
-    trace_bes_audio_reject(addr, name);
+    return true;
 }
 
 static void audio_kick(BesAudioLink *s)
@@ -228,9 +302,9 @@ static void audio_kick(BesAudioLink *s)
     uint8_t *base = memory_region_get_ram_ptr(s->ram);
     struct vring ring;
     uint16_t used, avail;
-    bool progress = false;
+    bool progress = false, ns_ack;
 
-    if (!audio_vring(s, base + TABLE_OFFSET, 1, &ring)) {
+    if (!audio_vring(s, base + TABLE_OFFSET, 1, &ring, &ns_ack)) {
         qemu_log_mask(LOG_GUEST_ERROR, "bes.audio: invalid RPMsg table\n");
         return;
     }
@@ -259,7 +333,7 @@ static void audio_kick(BesAudioLink *s)
             qemu_log_mask(LOG_GUEST_ERROR, "bes.audio: invalid RPMsg buffer\n");
             break;
         }
-        audio_receive(s, base + (addr - SRAM_BASE), len);
+        audio_receive(s, base + (addr - SRAM_BASE), len, ns_ack);
         stl_le_p(&ring.used->ring[i].id, id);
         stl_le_p(&ring.used->ring[i].len, len);
         used++;
