@@ -483,7 +483,8 @@ static void optical_enqueue(QTestState *s, unsigned count, int64_t first,
 static void test_optical(void)
 {
     QTestState *s = init_board("");
-    QDict *reply, *status;
+    QDict *reply, *status, *channel;
+    QList *channels;
 
     qtest_writel(s, AP_GPIO0, OPTICAL_CS);
     qtest_writel(s, AP_GPIO0 + 4, OPTICAL_CS);
@@ -496,7 +497,15 @@ static void test_optical(void)
     optical_write(s, 0x700, 0x30);
     g_assert_cmpint(optical_read(s, 0x718, 2), ==, 1);
     optical_enqueue(s, 1, 0, false);
-    optical_write(s, 0x504, 2);
+    /* 32 kHz / 32 / 200, slot 5 RX0 then slot 4 RX1. */
+    optical_write(s, 4, 31);
+    optical_write(s, 0x100, 0x0405);
+    optical_write(s, 0x102, 0x0008);
+    optical_write(s, 0x108, 0x30);
+    optical_write(s, 0x17a, 0xc748);
+    optical_write(s, 0x196, 0xc744);
+    optical_write(s, 0x504, 10); /* Interrupt power, not watermark. */
+    optical_write(s, 0x00a, 2);
     optical_write(s, 0, 1);
     optical_enqueue(s, 0, 0, false);
     optical_enqueue(s, 2, UINT32_MAX, false);
@@ -525,6 +534,18 @@ static void test_optical(void)
                       "{'path':'/machine/optical','property':'status'}}");
     status = qdict_get_qdict(reply, "return");
     g_assert_false(qdict_get_bool(status, "enabled"));
+    g_assert_cmpint(qdict_get_int(status, "slots"), ==, 0x30);
+    g_assert_cmpint(qdict_get_int(status, "threshold"), ==, 2);
+    channels = qdict_get_qlist(status, "channels");
+    g_assert_cmpuint(qlist_size(channels), ==, 2);
+    channel = qobject_to(QDict, qlist_pop(channels));
+    g_assert_cmpint(qdict_get_int(channel, "slot"), ==, 5);
+    g_assert_cmpint(qdict_get_int(channel, "rx"), ==, 0);
+    g_assert_cmpint(qdict_get_int(channel, "divider"), ==, 6400);
+    qobject_unref(channel);
+    channel = qobject_to(QDict, qlist_peek(channels));
+    g_assert_cmpint(qdict_get_int(channel, "slot"), ==, 4);
+    g_assert_cmpint(qdict_get_int(channel, "rx"), ==, 1);
     g_assert_cmpint(qdict_get_int(status, "submitted"), ==, 514);
     g_assert_cmpint(qdict_get_int(status, "read_bytes"), ==, 8);
     g_assert_cmpint(qdict_get_int(status, "discarded_bytes"), ==, 2048);

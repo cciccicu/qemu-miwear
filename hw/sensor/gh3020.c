@@ -18,6 +18,7 @@
 #include "qapi/visitor.h"
 #include "qapi/qapi-builtin-visit.h"
 #include "qobject/qdict.h"
+#include "qobject/qlist.h"
 #include "migration/vmstate.h"
 
 #define TYPE_GH3020 "gh3020"
@@ -25,9 +26,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(GH3020State, GH3020)
 
 enum {
     CONVERSION = 0x0000,
-    SLOT_MASK = 0x0004,
+    SAMPLE_RATE = 0x0004,
+    FIFO_THRESHOLD = 0x000a,
     PRODUCT_ID = 0x0036,
-    FIFO_THRESHOLD = 0x0504,
+    SLOT_SEQUENCE = 0x0100,
+    SLOT_MASK = 0x0108,
+    SLOT_CONFIG = 0x010a,
+    SLOT_STRIDE = 0x1c,
+    SLOT_FIFO_ENABLE = 0x40,
     IRQ_STATUS = 0x0508,
     FIFO_WORDS = 0x050a,
     OTP_CONTROL = 0x0700,
@@ -107,6 +113,49 @@ static void gh3020_input(Object *obj, Visitor *v, const char *name,
     qapi_free_uint32List(words);
 }
 
+/*
+ * Slot sequence packs two entries per word, low nibble first. The
+ * conversion tag uses bits 31:29 for the slot, 28:27 for its receiver.
+ * Report the clock divider, not a rounded rate. The application can
+ * change the sequence and the active receivers while we are running.
+ */
+static QList *gh3020_channels(GH3020State *s)
+{
+    unsigned base = (gh3020_word(s, SAMPLE_RATE) & 0xff) + 1;
+    unsigned mask = gh3020_word(s, SLOT_MASK);
+    QList *channels = qlist_new();
+
+    for (unsigned i = 0; i < 8; i++) {
+        unsigned seq = gh3020_word(s, SLOT_SEQUENCE + (i & ~1u));
+        unsigned slot = (seq >> (8 * (i & 1))) & 15;
+        unsigned config;
+
+        if (slot >= 8) {
+            break;
+        }
+        if (!(mask & BIT(slot))) {
+            continue;
+        }
+        config = gh3020_word(s, SLOT_CONFIG + SLOT_STRIDE * slot);
+        if (!(config & SLOT_FIFO_ENABLE)) {
+            continue;
+        }
+        for (unsigned rx = 0; rx < 4; rx++) {
+            QDict *item;
+
+            if (!(config & BIT(rx + 2))) {
+                continue;
+            }
+            item = qdict_new();
+            qdict_put_int(item, "slot", slot);
+            qdict_put_int(item, "rx", rx);
+            qdict_put_int(item, "divider", base * ((config >> 8) + 1));
+            qlist_append(channels, item);
+        }
+    }
+    return channels;
+}
+
 static void gh3020_status(Object *obj, Visitor *v, const char *name,
                           void *opaque, Error **errp)
 {
@@ -115,7 +164,8 @@ static void gh3020_status(Object *obj, Visitor *v, const char *name,
     QObject *result = QOBJECT(d);
 
     qdict_put_bool(d, "enabled", gh3020_active(s));
-    qdict_put_int(d, "slots", gh3020_word(s, SLOT_MASK));
+    qdict_put_int(d, "slots", gh3020_word(s, SLOT_MASK) & 0xff);
+    qdict_put(d, "channels", gh3020_channels(s));
     qdict_put_int(d, "threshold", gh3020_word(s, FIFO_THRESHOLD));
     qdict_put_int(d, "pending", gh3020_word(s, IRQ_STATUS));
     qdict_put_int(d, "words", fifo8_num_used(&s->fifo) / 4);
