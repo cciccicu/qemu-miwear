@@ -601,10 +601,52 @@ static void test_qspi_display(void)
     unlink(nand);
 }
 
+#define AP_SPI0 0x40007000
+#define CROWN_CS (1u << (53 - 32))
+
+static uint8_t crown_packet(QTestState *s, uint8_t cmd, uint8_t data)
+{
+    qtest_writel(s, GPIO1 + 0xc, CROWN_CS);
+    qtest_writel(s, AP_SPI0 + 8, cmd);
+    qtest_readl(s, AP_SPI0 + 8);
+    qtest_writel(s, AP_SPI0 + 8, data);
+    qtest_writel(s, GPIO1, CROWN_CS);
+    return qtest_readl(s, AP_SPI0 + 8);
+}
+
+static void test_spi_crown(void)
+{
+    g_autofree char *nand = NULL;
+    QTestState *s = init_board("p65", "best1502p", &nand);
+    const uint32_t irq = 1u << (72 - 64);
+
+    qtest_writel(s, GPIO1 + 4, CROWN_CS);
+    qtest_writel(s, GPIO1, CROWN_CS);
+    qtest_writel(s, AP_SPI0, 0x70100);
+    qtest_writel(s, AP_SPI0 + 4, 2);
+    g_assert_cmphex(crown_packet(s, 0, 0xff), ==, 0x35);
+    g_assert_cmphex(crown_packet(s, 1, 0xff), ==, 2);
+    crown_packet(s, 0x83, 0x1d);
+    g_assert_cmphex(qtest_readl(s, GPIO2 + 0x50) & irq, ==, irq);
+    qtest_qmp_assert_success(s,
+        "{'execute':'input-send-event','arguments':{'events':["
+        "{'type':'btn','data':{'button':'wheel-down','down':true}},"
+        "{'type':'btn','data':{'button':'wheel-down','down':false}}]}}");
+    g_assert_cmphex(qtest_readl(s, GPIO2 + 0x50) & irq, ==, 0);
+    g_assert_cmphex(crown_packet(s, 2, 0xff), ==, 0x80);
+    g_assert_cmphex(qtest_readl(s, GPIO2 + 0x50) & irq, ==, irq);
+    g_assert_cmphex(crown_packet(s, 7, 0xff), ==, 0x10);
+    g_assert_cmphex(crown_packet(s, 9, 0xff), ==, 0);
+    g_assert_cmphex(crown_packet(s, 2, 0xff), ==, 0);
+    qtest_quit(s);
+    unlink(nand);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best15xx/crown/spi", test_spi_crown);
         qtest_add_func("/best15xx/display/qspi", test_qspi_display);
         qtest_add_func("/best15xx/display/reset", test_panel_reset);
         qtest_add_func("/best15xx/gnss/uart", test_gnss_uart);

@@ -986,26 +986,37 @@ static void best1503_init(MachineState *machine, BesImage *img,
                                qdev_get_gpio_in(armv7m, BEST1502P_DSI_IRQ));
         }
 
-        bes_board_panel_devices(bms, i2c_bus, gpio, lcdc, BES_GPIO_PINS,
-                                NULL, 0);
-        if (board->imu.type && !is_1502) {
+        bool ap_imu = board->imu.type && !is_1502;
+        if (ap_imu || board->crown.link == BES_CROWN_SPI) {
             DeviceState *spi = qdev_new(TYPE_PL022);
-            DeviceState *imu = qdev_new(board->imu.type);
 
-            /* AP SPI0, eight-bit words. The HAL uses GPIO chip select.
-             * BMI220 (0x26) uses the BMI270 (0x24) motion/FIFO register
-             * interface, including the 8192-byte INIT_DATA sequence. */
+            /* AP SPI0, eight-bit words. The HAL uses GPIO chip select. */
             qdev_prop_set_bit(spi, "bes-ssp", true);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(spi), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(spi), 0, 0x40007000);
-            qdev_prop_set_uint8(imu, "chip-id", board->imu.chip_id);
-            ssi_realize_and_unref(imu, PL022(spi)->ssi, &error_fatal);
-            qdev_connect_gpio_out(gpio, board->imu.cs_gpio,
-                                  qdev_get_gpio_in_named(imu, SSI_GPIO_CS, 0));
-            qdev_connect_gpio_out(imu, 0,
-                                  qdev_get_gpio_in(gpio, board->imu.irq_gpio));
-            bms->imu_input = OBJECT(imu);
+            if (ap_imu) {
+                DeviceState *imu = qdev_new(board->imu.type);
+
+                /* BMI220 uses the BMI270 motion/FIFO register interface. */
+                qdev_prop_set_uint8(imu, "chip-id", board->imu.chip_id);
+                ssi_realize_and_unref(imu, PL022(spi)->ssi, &error_fatal);
+                qdev_connect_gpio_out(gpio, board->imu.cs_gpio,
+                    qdev_get_gpio_in_named(imu, SSI_GPIO_CS, 0));
+                qdev_connect_gpio_out(imu, 0,
+                    qdev_get_gpio_in(gpio, board->imu.irq_gpio));
+                bms->imu_input = OBJECT(imu);
+            }
+            if (board->crown.link == BES_CROWN_SPI) {
+                DeviceState *ots = qdev_new(board->crown.type);
+
+                ssi_realize_and_unref(ots, PL022(spi)->ssi, &error_fatal);
+                qdev_connect_gpio_out(gpio, board->crown.cs,
+                    qdev_get_gpio_in_named(ots, SSI_GPIO_CS, 0));
+                bms->crown = ots;
+            }
         }
+        bes_board_panel_devices(bms, i2c_bus, gpio, lcdc, BES_GPIO_PINS,
+                                NULL, 0);
         if (board->charger.type) {
             charger = DEVICE(i2c_slave_create_simple(i2c_bus[board->charger.bus],
                                                      board->charger.type,

@@ -623,6 +623,8 @@ static const BesBoard bes_boards[] = {
         .name = "p65",
         .desc = "REDMI Watch 6",
         .chip = "best1502p",
+        .crown = { .type = TYPE_HX3507D_SPI, .link = BES_CROWN_SPI,
+                   .cs = 53, .irq = 72, .active_low = true },
         .product = "miwear.watch.p65",
         /* SENS spi0, rising interrupt. Power at 0x6013bb0 on p65. */
         .gnss = { BES_GNSS_SPI, 0, 40, 60, 13, 57 },
@@ -706,6 +708,8 @@ static const BesBoard bes_boards[] = {
         .name = "p65gl",
         .desc = "REDMI Watch 6 Global",
         .chip = "best1502p",
+        .crown = { .type = TYPE_HX3507D_SPI, .link = BES_CROWN_SPI,
+                   .cs = 53, .irq = 72, .active_low = true },
         .product = "miwear.watch.p65gl",
         /* SENS spi0, rising interrupt. Power at 0x6013bb0 on p65. */
         .gnss = { BES_GNSS_SPI, 0, 40, 60, 13, 57 },
@@ -1123,8 +1127,9 @@ static const BesBoard bes_boards[] = {
     {
         .name = "q63",
         /* BTH 0x0c0880c2: HX3510M on I2C3, ID 35:22, interrupt P5_5. */
-        .crown = { .type = TYPE_HX3510M, .bus = 3, .addr = 0x32,
-                   .irq = 45, .active_low = true, .reverse = true },
+        .crown = { .type = TYPE_HX3510M, .link = BES_CROWN_I2C,
+                   .bus = 3, .addr = 0x32, .irq = 45,
+                   .active_low = true, .reverse = true },
         /* BTH 0x2c289c88: UART2, power via remote GPIO, local reset. */
         .gnss = { BES_GNSS_UART, 2, 141, 94 },
         .desc = "Xiaomi Watch S5 (best1700)",
@@ -1463,11 +1468,11 @@ static void bes_connect_crown(BesMachineState *bms, DeviceState *gpio,
     qemu_irq irq = qdev_get_gpio_in(gpio, board->crown.irq);
     DeviceState *ots = bms->crown;
 
-    if (board->crown.addr && !ots) {
+    if (board->crown.link != BES_CROWN_GPIO && !ots) {
         /* No sensor bus without the optional hub image. */
         return;
     }
-    if (!board->crown.addr) {
+    if (board->crown.link == BES_CROWN_GPIO) {
         ots = qdev_new(board->crown.type);
         qdev_prop_set_uint8(ots, "revision", board->crown.revision);
         qdev_realize_and_unref(ots, NULL, &error_fatal);
@@ -1713,7 +1718,7 @@ void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus)
 {
     const BesBoard *board = bms->board;
 
-    if (board->crown.addr && board->crown.bus == index) {
+    if (board->crown.link == BES_CROWN_I2C && board->crown.bus == index) {
         bms->crown = DEVICE(i2c_slave_create_simple(bus, board->crown.type,
                                                      board->crown.addr));
     }

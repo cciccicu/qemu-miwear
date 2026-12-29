@@ -56,6 +56,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/input/zinitix_ts.h"
 #include "ui/input.h"
+#include "hw/input/wear_wheel.h"
 #include "trace.h"
 
 #define ZT_REG_COUNT            0x10000
@@ -114,6 +115,7 @@ typedef struct {
 struct ZinitixTsState {
     I2CSlave parent_obj;
     qemu_irq irq;
+    qemu_irq wheel[2];
     QemuInputHandlerState *input;
 
     /* properties */
@@ -362,6 +364,8 @@ static void zt_input_event(DeviceState *dev, QemuConsole *src,
 
         if (b->button == INPUT_BUTTON_LEFT) {
             s->btn = b->down;
+        } else {
+            wear_wheel_button(s->wheel, b);
         }
         break;
     }
@@ -491,6 +495,7 @@ static void zt_init(Object *obj)
     ZinitixTsState *s = ZINITIX_TS(obj);
 
     qdev_init_gpio_out_named(DEVICE(obj), &s->irq, "irq", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), s->wheel, "wheel", 2);
     qdev_init_gpio_in_named(DEVICE(obj), zt_reset_gpio, "reset", 1);
     s->int_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, zt_irq_timer, s);
 }

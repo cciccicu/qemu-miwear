@@ -139,7 +139,8 @@ typedef struct BesBoard {
         unsigned cs, clk, data, irq;
         uint8_t revision;
         bool active_low, reverse;
-        uint8_t bus, addr;       /* nonzero address selects sensor I2C */
+        enum { BES_CROWN_GPIO, BES_CROWN_I2C, BES_CROWN_SPI } link;
+        uint8_t bus, addr;
     } crown;
     BesBoardI2C sensor_i2c[3]; /* devices on the sensor hub's own buses */
     int nfc_ven_gpio;           /* NFC enable, SoC output */

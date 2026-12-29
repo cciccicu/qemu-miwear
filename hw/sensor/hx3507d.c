@@ -14,6 +14,7 @@
 #include "hw/core/qdev.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
+#include "hw/ssi/ssi.h"
 #include "hw/sensor/hx3507d.h"
 #include "migration/vmstate.h"
 #include "system/reset.h"
@@ -307,10 +308,81 @@ static const TypeInfo hx3510m_info = {
     .class_init = hx3510m_class_init,
 };
 
+/* The AP hardware SPI port supplies whole bytes under GPIO chip select. */
+OBJECT_DECLARE_SIMPLE_TYPE(HX3507DSpi, HX3507D_SPI)
+
+struct HX3507DSpi {
+    SSIPeripheral parent_obj;
+    HX35xx core;
+    bool address;
+    uint8_t command;
+};
+
+static void hx_spi_reset(DeviceState *dev)
+{
+    HX3507DSpi *s = HX3507D_SPI(dev);
+
+    hx35xx_reset(&s->core);
+    s->address = true;
+}
+
+static int hx_spi_select(SSIPeripheral *dev, bool high)
+{
+    HX3507D_SPI(dev)->address = true;
+    return 0;
+}
+
+static uint32_t hx_spi_transfer(SSIPeripheral *dev, uint32_t data)
+{
+    HX3507DSpi *s = HX3507D_SPI(dev);
+    uint8_t reg, value;
+
+    if (s->address) {
+        s->address = false;
+        s->command = data;
+        return 0;
+    }
+    reg = s->command & 0x7f;
+    if (s->command & 0x80) {
+        hx35xx_write(&s->core, reg, data);
+        return 0;
+    }
+    value = hx35xx_read(&s->core, reg);
+    trace_hx3507d_read(reg, value);
+    return value;
+}
+
+static void hx_spi_realize(SSIPeripheral *obj, Error **errp)
+{
+    HX3507DSpi *s = HX3507D_SPI(obj);
+
+    hx35xx_init(DEVICE(obj), &s->core);
+    s->core.revision = 2;
+}
+
+static void hx_spi_class_init(ObjectClass *klass, const void *data)
+{
+    SSIPeripheralClass *sc = SSI_PERIPHERAL_CLASS(klass);
+
+    sc->realize = hx_spi_realize;
+    sc->cs_polarity = SSI_CS_LOW;
+    sc->set_cs = hx_spi_select;
+    sc->transfer = hx_spi_transfer;
+    device_class_set_legacy_reset(DEVICE_CLASS(klass), hx_spi_reset);
+}
+
+static const TypeInfo hx_spi_info = {
+    .name = TYPE_HX3507D_SPI,
+    .parent = TYPE_SSI_PERIPHERAL,
+    .instance_size = sizeof(HX3507DSpi),
+    .class_init = hx_spi_class_init,
+};
+
 static void hx3507d_register_types(void)
 {
     type_register_static(&hx3507d_info);
     type_register_static(&hx3510m_info);
+    type_register_static(&hx_spi_info);
 }
 
 type_init(hx3507d_register_types)
