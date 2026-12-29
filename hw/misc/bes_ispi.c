@@ -303,6 +303,15 @@ static void bes_ispi_tx(BesIspiPort *port, uint32_t value, unsigned size)
                 } else {
                     r[reg] = data;
                 }
+                /*
+                 * Q63 BTH switch_power(0x0c080664) sets GPIO 141 via
+                 * RPMsg. The AP drives it through ISPI CS3, bit 2 of
+                 * register 0x26, outside the 1806P's first 32 outputs.
+                 */
+                if (!s->best1600 && ISPI_CS(port) == 3 && reg == 0x26 &&
+                    (diff & BIT(2))) {
+                    qemu_set_irq(s->pmu_out[141 - 99], !!(data & BIT(2)));
+                }
                 if (ISPI_CS(port) == ISPI_CS_PMU && reg == 0x4F &&
                     (r[reg] & 0x8000)) {
                     r[reg] = (r[reg] & ~0xC0) | 0x40;
@@ -550,7 +559,7 @@ static void bes_ispi_realize(DeviceState *dev, Error **errp)
         sysbus_init_mmio(SYS_BUS_DEVICE(dev), &port->iomem);
     }
     qdev_init_gpio_out_named(dev, s->pmu_out, "pmu-gpio-out",
-                             s->best1600 ? BES_ISPI_PMU_GPIOS : 32);
+                             BES_ISPI_PMU_GPIOS);
     qdev_init_gpio_in_named(dev, bes_ispi_pmu_gpio_in, "pmu-gpio",
                             BES_ISPI_PMU_GPIOS);
     qdev_init_gpio_in_named(dev, bes_ispi_ac_on, "ac-on", 1);

@@ -13,6 +13,15 @@
 #define TYPE_BEST1700_BTHROM "best1700.bthrom"
 OBJECT_DECLARE_SIMPLE_TYPE(Best1700BthRomState, BEST1700_BTHROM)
 
+/*
+ * The q63 TEE and hal_cmu_boot_setup_sp_ram use a startup stack at
+ * 0x23020000..0x23040000. gen_bth_shr_ram_mask covers 13 128-KiB
+ * blocks from 0x230c0000. Round up the window to 4 MiB to cover
+ * 0x23260000. The hardware upper bound has not been verified.
+ */
+#define BEST1700_BTH_RAM_BASE    0x23000000
+#define BEST1700_BTH_RAM_SIZE    0x00400000
+
 /* Table identifiers, not silicon metal IDs. */
 #define BEST1700_ROM_P62_4  4
 #define BEST1700_ROM_P62_3  5

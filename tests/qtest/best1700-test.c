@@ -92,10 +92,12 @@ static char *qom_find_child_path(QTestState *qts, const char *child_type)
 
 static QTestState *start_best1700(const char *profile)
 {
-    const char *kernel = g_getenv("Q64GL_TEST_KERNEL");
+    const char *name = !strcmp(profile, "q63") ?
+                       "Q63_TEST_KERNEL" : "Q64GL_TEST_KERNEL";
+    const char *kernel = g_getenv(name);
 
     if (!kernel || !kernel[0]) {
-        g_test_skip("Q64GL_TEST_KERNEL is not set");
+        g_test_skip_printf("%s is not set", name);
         return NULL;
     }
     return qtest_initf("-M miwear,profile=%s -kernel %s", profile, kernel);
@@ -422,6 +424,46 @@ static void test_q63_cw2215_default_state(void)
     qtest_quit(qts);
 }
 
+static void test_q63_gnss_dma(void)
+{
+    QTestState *s = start_best1700("q63");
+    const uint32_t port = 0x50071000;
+    const uint32_t gpio2 = 0x4008a000;
+    const uint32_t reset = 1u << (94 - 64);
+    const uint32_t chan = 0x50170100;
+    const uint32_t ram = 0x23094000;
+    const char startup[] = "$PAIR011,1*27\r\n";
+    uint8_t bytes[sizeof(startup) - 1];
+
+    if (!s) {
+        return;
+    }
+
+    /* UART2 with the same BTH DMAC request (14) as the receiver. */
+    qtest_writel(s, port + 0x30, 0x301);
+    qtest_writel(s, port + 0x2c, 0x70);
+    qtest_writel(s, port + 0x48, 3);
+    qtest_writel(s, chan - 0xd0, 9);
+    qtest_writel(s, chan, port);
+    qtest_writel(s, chan + 4, ram);
+    qtest_writel(s, chan + 12, 0x88020000 | sizeof(bytes));
+    qtest_writel(s, chan + 16, 0xd01d);
+
+    qtest_writel(s, gpio2 + 4, reset);
+    qtest_writel(s, gpio2, reset);
+    qtest_writel(s, ISPI_BASE + ISPI_CTRL, 3 << 7);
+    qtest_writel(s, ISPI_BASE + ISPI_DATA, (0x26 << 18) | (0x20 << 2));
+    qtest_clock_step(s, 1000000000);
+    g_assert_cmphex(qtest_readl(s, ram), ==, 0);
+    qtest_writel(s, ISPI_BASE + ISPI_DATA, (0x26 << 18) | (0x24 << 2));
+    qtest_clock_step(s, 700000000);
+    qtest_clock_step(s, 1000000);
+    qtest_memread(s, ram, bytes, sizeof(bytes));
+    g_assert_cmpmem(bytes, sizeof(bytes), startup, sizeof(startup) - 1);
+    g_assert_cmphex(qtest_readl(s, chan + 16) & 1, ==, 0);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -435,6 +477,7 @@ int main(int argc, char **argv)
                    test_q64gl_gpadc_board_wiring);
     qtest_add_func("/best1700/lcdc/black-frame-clears",
                    test_best1700_lcdc_black_frame_clears);
+    qtest_add_func("/best1700/q63/gnss-dma", test_q63_gnss_dma);
     qtest_add_func("/best1700/q63/geometry-and-zero-panel-id",
                    test_q63_geometry_and_zero_panel_id);
     qtest_add_func("/best1700/q63/cw2215-default-state",

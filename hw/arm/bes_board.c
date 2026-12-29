@@ -1100,6 +1100,8 @@ static const BesBoard bes_boards[] = {
     },
     {
         .name = "q63",
+        /* BTH 0x2c289c88: UART2, power via remote GPIO, local reset. */
+        .gnss = { BES_GNSS_UART, 2, 141, 94 },
         .desc = "Xiaomi Watch S5 (best1700)",
         .chip = "best1700",
         .product = "miwear.watch.q63",

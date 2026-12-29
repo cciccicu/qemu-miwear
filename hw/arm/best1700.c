@@ -84,12 +84,6 @@
  * "& ~0x04000000" 去掉此位；与 AP 的 0x20xxxxxx 是同一块 SRAM。 */
 #define BEST1700_SRAM_S_BASE     0x24000000
 
-/* BTH（蓝牙主机子系统）RAM：BSP hal_cmu_boot_setup_sp_ram 打开 BTH
- * 时钟后以 0x23020000–0x23040000 作启动栈（q63 TEE 同样如此，实测）；
- * hal_psc gen_bth_shr_ram_mask 的共享区为 0x230C0000 起 13×128KB。
- * 大小取覆盖到 0x23260000 的 4MB 窗口（上界未实证）。 */
-#define BEST1700_BTH_RAM_BASE    0x23000000
-#define BEST1700_BTH_RAM_SIZE    0x00400000
 /* AON 邮箱 RAM：BSP _best1000.lds AON_MAILBOX ORIGIN 0x23C00000，
  * LENGTH 0xB000-0x20（末 0x20 另作他用）；q63 AP 睡眠判定读
  * 0x23c06fdd（实测）。大小取 64KB（上界未实证）。 */
@@ -820,28 +814,6 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
         }
     }
 
-    /* BTH hal_uart table (0x2c294204): UART0/1/2 in BTH subsystem */
-    {
-        static const struct {
-            uint32_t base;
-            int irq;
-        } buarts[] = {
-            { 0x5000B000, 22 },
-            { 0x5000C000, 24 },
-            { 0x50071000, 26 },
-        };
-        int i;
-
-        for (i = 0; i < ARRAY_SIZE(buarts); i++) {
-            DeviceState *uart = qdev_new("pl011");
-
-            qdev_connect_clock_in(uart, "clk", sysclk);
-            sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
-            best1700_map(SYS_BUS_DEVICE(uart), 0, buarts[i].base);
-            sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
-                               qdev_get_gpio_in(bth, buarts[i].irq));
-        }
-    }
     for (size_t i = 0; i < ARRAY_SIZE(bth_spi_bases); i++) {
         DeviceState *spi = qdev_new(TYPE_PL022);
 
@@ -852,6 +824,51 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
     }
     info_report("best1700: sensor hub %s (%zu bytes) in the BTH flash",
                 path, (size_t)len);
+}
+
+static void best1700_bth_uart(BesMachineState *bms, ARMv7MState *bth,
+                              Clock *clk)
+{
+    /*
+     * Q63 BTH hal_uart table 0x2c294204, 12 bytes per entry. Offset 4
+     * is the NVIC line (hal_uart_open 0x0c0a3750); bytes 7 and 8 are
+     * logical DMA peripheral numbers, not IRQs. The BTH DMA tables at
+     * 0x2c293b78, 0x2c293b90 and 0x2c293bfc route all three through
+     * controller 0 on request pairs 6/7, 8/9 and 14/15.
+     */
+    static const struct {
+        uint32_t base;
+        unsigned irq, rx;
+    } buarts[] = {
+        { 0x5000b000, 44, 6 },
+        { 0x5000c000, 45, 8 },
+        { 0x50071000, 46, 14 },
+    };
+    DeviceState *dma = qdev_new(TYPE_BES_DMA);
+
+    object_property_set_link(OBJECT(dma), "downstream",
+                             OBJECT(bth->board_memory), &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dma), &error_fatal);
+    best1700_map(SYS_BUS_DEVICE(dma), 0, 0x50170000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dma), 0,
+                       qdev_get_gpio_in(DEVICE(bth), 30));
+    for (size_t i = 0; i < ARRAY_SIZE(buarts); i++) {
+        DeviceState *uart = qdev_new("pl011");
+        unsigned rx = buarts[i].rx;
+        Chardev *chr = bes_gnss_uart(bms, i);
+
+        if (chr) {
+            qdev_prop_set_chr(uart, "chardev", chr);
+        }
+        qdev_connect_clock_in(uart, "clk", clk);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
+        best1700_map(SYS_BUS_DEVICE(uart), 0, buarts[i].base);
+        sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
+                           qdev_get_gpio_in(DEVICE(bth), buarts[i].irq));
+        qdev_connect_gpio_out_named(uart, "dma-rx", 0,
+            qdev_get_gpio_in_named(dma, "dma-req", rx));
+        qemu_irq_raise(qdev_get_gpio_in_named(dma, "dma-req", rx + 1));
+    }
 }
 
 static void best1700_init(MachineState *machine, BesImage *img,
@@ -1433,6 +1450,11 @@ static void best1700_init(MachineState *machine, BesImage *img,
     qdev_connect_gpio_out_named(ispi, "pmu-irq", 0,
                                 qdev_get_gpio_in(armv7m, BEST1700_PMU_IRQ));
 
+    if (g_bth) {
+        bes_gnss_init(BES_MACHINE(machine), gpio, 96, ispi,
+                      BEST1700_PMU_GPIO_FIRST, &BES_ISPI(ispi)->rtc_delta);
+        best1700_bth_uart(BES_MACHINE(machine), g_bth, uartclk);
+    }
     if (modem) {
         qdev_connect_gpio_out_named(ispi, "pmu-gpio-out",
             board->modem.enable - BEST1700_PMU_GPIO_FIRST,

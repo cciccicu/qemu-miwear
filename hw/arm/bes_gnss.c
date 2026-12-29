@@ -235,6 +235,9 @@ void bes_gnss_init(BesMachineState *bms, DeviceState *gpio, int gpio_count,
                                    &error_fatal);
         BES_AG_UART(s->uart)->chip = s->chip;
     } else {
+        s->irq = qdev_get_gpio_in(gpio, board->gnss.irq);
+    }
+    if (blk_by_name("bes-gnss")) {
         size_t size;
         g_autofree char *rom = wear_flash("bes-gnss", &size);
 
@@ -242,7 +245,6 @@ void bes_gnss_init(BesMachineState *bms, DeviceState *gpio, int gpio_count,
             error_report("bes-gnss: expected one AG3335M version");
             exit(1);
         }
-        s->irq = qdev_get_gpio_in(gpio, board->gnss.irq);
     }
     qemu_register_reset(bes_gnss_reset, s);
 }

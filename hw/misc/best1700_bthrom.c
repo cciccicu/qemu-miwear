@@ -67,7 +67,7 @@ enum {
     F_STRCMP, F_STRNCMP, F_STRLEN, F_STRNLEN, F_STRCPY, F_STRCHR, F_STRRCHR,
     F_STRCHRNUL, F_STRSTR, F_TRACE, F_MS_TO_TICKS, F_US_TO_TICKS, F_DELAY,
     F_FLASH_SIZE, F_XTAL_HZ, F_SYSTICK_HZ, F_SLOW_CALIB, F_FLASH_GEOMETRY,
-    F_OTHER,
+    F_DMA_BUFFER, F_OTHER,
 };
 
 typedef struct RomEntry {
@@ -111,7 +111,7 @@ static const RomEntry rom_entries[] = {
     { 0x0300265c, ROM_HC, F_OTHER, "rom_0300265c" },
     { 0x03002680, ROM_HC, F_OTHER, "rom_03002680" },
     { 0x03002a48, ROM_HC, F_OTHER, "rom_03002a48" },
-    { 0x03002a94, ROM_HC, F_OTHER, "rom_03002a94" },
+    { 0x03002a94, ROM_HC, F_DMA_BUFFER, "dma_buffer" },
     { 0x03002b50, ROM_HC, F_XTAL_HZ, "hal_cmu_get_crystal_freq" },
     { 0x03002b58, ROM_HC, F_SYSTICK_HZ, "hal_sys_timer_systick_hz" },
     { 0x03002b94, ROM_HC, F_OTHER, "rom_03002b94" },
@@ -121,7 +121,12 @@ static const RomEntry rom_entries[] = {
     { 0x0300442c, ROM_HC, F_OTHER, "norflash_api_register" },
     { 0x03004820, ROM_HC, F_OTHER, "rom_03004820" },
     { 0x0300487c, ROM_HC, F_OTHER, "rom_0300487c" },
-    { 0x03004888, ROM_HC, F_OTHER, "rom_03004888" },
+    /*
+     * Q63 UART RX at 0x0c09c382 and 0x0c09c3be passes the result to
+     * hal_uart_dma_recv. BTH and the DMA use the same, coherent buffer
+     * view here, so the bus address of this RAM is the CPU address.
+     */
+    { 0x03004888, ROM_RET, 0, "dma_address" },
     { 0x0300489a, ROM_HC, F_OTHER, "rom_0300489a" },
     { 0x030048c8, ROM_HC, F_OTHER, "rom_030048c8" },
     { 0x03004a8c, ROM_HC, F_OTHER, "rom_03004a8c" },
@@ -868,6 +873,14 @@ static void bthrom_call(Best1700BthRomState *s, unsigned idx)
         ret = DIV_ROUND_UP((uint64_t)r0 * SYS_TIMER_HZ, 1000000);
         break;
     case F_DELAY:
+        break;
+    case F_DMA_BUFFER:
+        /*
+         * Q63 hal_dma_init_desc (0x0c09ea84, 0x0c09eac0) passes just
+         * the memory endpoint, returning 15/16 for an invalid address.
+         * Accept the BTH RAM window containing the UART DMA buffers.
+         */
+        ret = r0 - BEST1700_BTH_RAM_BASE < BEST1700_BTH_RAM_SIZE;
         break;
     case F_FLASH_SIZE:
         ret = s->flash_size;
