@@ -75,6 +75,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/bes_pmu.h"
+#include "bes_charger.h"
 #include "hw/rtc/bes_rtc.h"
 #include "system/runstate.h"
 #include "trace.h"
@@ -143,40 +144,14 @@ void bes_pmu_set_gpadc_uv(BesPmuState *s, unsigned ch, uint32_t uv)
 #define BES_PMU_REG_IRQ_EN2     0x41
 #define BES_PMU_PWRKEY_IRQ_EN   0x4000
 
-/* charger detection, SDK reg_pmu_best1503.h */
-#define BES_PMU_REG_CHARGER_CFG 0x05
-#define BES_PMU_AC_ON_IN_EN     0x0200
-#define BES_PMU_AC_ON_OUT_EN    0x0400
-#define BES_PMU_CHARGE_IN_MSK   0x0800
-#define BES_PMU_CHARGE_OUT_MSK  0x1000
-#define BES_PMU_AC_ON           0x0004
-#define BES_PMU_AC_ON_DET_IN    0x0001
-#define BES_PMU_AC_ON_DET_OUT   0x0002
 #define BES_PMU_MERGE_INTR      0x0200      /* in 0x37 */
 #define BES_PMU_REG_IRQ_EN1     0x40
 #define BES_PMU_CHARGE_IRQ_EN   0x1000
 
-/* latched plug edges the firmware unmasked, as 0x5E bits 3 (in) / 4 (out) */
-static uint16_t bes_pmu_chg_masked(BesPmuState *s)
-{
-    uint16_t cfg = s->regs[BES_ISPI_DEV_PMU][0][BES_PMU_REG_CHARGER_CFG];
-    uint16_t v = 0;
-
-    if ((s->chg_events & BES_PMU_AC_ON_DET_IN) &&
-        (cfg & BES_PMU_CHARGE_IN_MSK)) {
-        v |= 1 << 3;
-    }
-    if ((s->chg_events & BES_PMU_AC_ON_DET_OUT) &&
-        (cfg & BES_PMU_CHARGE_OUT_MSK)) {
-        v |= 1 << 4;
-    }
-    return v;
-}
-
 static void bes_pmu_update_irq(BesPmuState *s)
 {
     uint16_t *r = s->regs[BES_ISPI_DEV_PMU][0];
-    bool chg = bes_pmu_chg_masked(s) != 0;
+    bool chg = bes_charger_masked(r[BES_PMU_REG_CHARGER_CFG], s->chg_events);
     bool merged = r[BES_PMU_REG_WDT_CFG] & BES_PMU_MERGE_INTR;
 
     qemu_set_irq(s->irq, (s->pwrkey_irq && s->pwrkey_events &&
@@ -195,11 +170,7 @@ static void bes_pmu_ac_on(void *opaque, int n, int level)
         return;
     }
     s->ac_on = level;
-    if (level && (cfg & BES_PMU_AC_ON_IN_EN)) {
-        s->chg_events |= BES_PMU_AC_ON_DET_IN;
-    } else if (!level && (cfg & BES_PMU_AC_ON_OUT_EN)) {
-        s->chg_events |= BES_PMU_AC_ON_DET_OUT;
-    }
+    s->chg_events |= bes_charger_edge(cfg, level);
     bes_pmu_update_irq(s);
 }
 
@@ -268,7 +239,8 @@ static void bes_pmu_exec(BesPmuState *s, uint32_t cmd)
             /* power key events (or bit 15, powered on), charger detection */
             val = (s->pwrkey_irq ? s->pwrkey_events : 0x8000) |
                   (s->ac_on ? BES_PMU_AC_ON : 0) | s->chg_events |
-                  bes_pmu_chg_masked(s);
+                  bes_charger_masked(s->regs[dev][0][BES_PMU_REG_CHARGER_CFG],
+                                     s->chg_events);
         } else if (dev == BES_ISPI_DEV_PMU && page == 0 &&
                    off >= 0x56 && off <= 0x5D) {
             val = bes_pmu_gpadc_code(s->gpadc_uv[off - 0x56]);

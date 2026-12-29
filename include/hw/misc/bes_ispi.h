@@ -44,6 +44,7 @@ struct BesIspiState {
 
     uint64_t pmu_gpio_in;       /* PMU GPIO input levels, survive reset */
     bool ac_on;                 /* VBUS at the PMU's AC_ON detector */
+    uint16_t chg_events;        /* raw PMU charger edge latches */
     uint16_t pwr_key_irq;       /* PMU power key edge latches */
     bool pwr_key;               /* PMU reg 0x5E bit 9 (hal_gpio 164) */
     QEMUTimer gpadc_timer;      /* 1600 ADC conversion / interval clock */

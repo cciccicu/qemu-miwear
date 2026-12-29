@@ -90,6 +90,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/bes_ispi.h"
+#include "bes_charger.h"
 #include "hw/rtc/bes_rtc.h"
 #include "trace.h"
 
@@ -147,12 +148,25 @@ static bool bes_ispi_gpadc_wired(const BesIspiState *s)
     return false;
 }
 
+/*
+ * Q63 pmu_general_irq_handler (ITCM 0x134b9c) shares the line with
+ * power key and dispatches on 0x5e bits 3:4. The registered handler
+ * at 0x137d5c re-reads bit 2 to distinguish insertion from removal.
+ */
+static uint16_t bes_ispi_chg_masked(BesIspiState *s)
+{
+    uint16_t cfg = s->regs_slave[ISPI_CS_PMU][BES_PMU_REG_CHARGER_CFG];
+
+    return bes_charger_masked(cfg, s->chg_events);
+}
+
 static void bes_ispi_pmu_irq_update(BesIspiState *s)
 {
     uint16_t *reg = s->regs_slave[ISPI_CS_PMU];
     bool adc = s->best1600 && (reg[0x52] & reg[0x26] & reg[0x27]);
 
-    qemu_set_irq(s->pmu_irq, s->pmu_gpio_isr || s->pwr_key_irq || adc);
+    qemu_set_irq(s->pmu_irq, s->pmu_gpio_isr || s->pwr_key_irq ||
+                  bes_ispi_chg_masked(s) || adc);
 }
 
 /* GPADC_CTRL_VER >= 5 (PMU 0x186). Acknowledge via RAW_STS itself.
@@ -262,7 +276,9 @@ static void bes_ispi_tx(BesIspiPort *port, uint32_t value, unsigned size)
                             reg == PMU_REG_GPIO_IN1)) {
                     v = s->pmu_gpio_in >> (reg == PMU_REG_GPIO_IN1 ? 16 : 0);
                 } else if (ISPI_CS(port) == ISPI_CS_PMU && reg == 0x5E) {
-                    v = (v & ~0xe04) | s->pwr_key_irq | (s->ac_on ? 4 : 0) |
+                    v = (v & ~0xe1f) | s->pwr_key_irq |
+                        (s->ac_on ? BES_PMU_AC_ON : 0) |
+                        s->chg_events | bes_ispi_chg_masked(s) |
                         (s->pwr_key ? 0x200 : 0);
                 } else if (!s->best1600 && ISPI_CS(port) == ISPI_CS_PMU &&
                            (reg == PMU_REG_GPIO_IRQ0 ||
@@ -352,10 +368,12 @@ static void bes_ispi_tx(BesIspiPort *port, uint32_t value, unsigned size)
                         }
                         bes_ispi_pmu_irq_update(s);
                     }
-                    /* pmu_general_irq_handler acknowledges the latched
-                     * edges at 0x5E (W1C), independently of GPIO IRQs. */
                     if (reg == 0x5e) {
-                        s->pwr_key_irq &= ~r[reg];
+                        /* Raw charger and power key events are W1C. */
+                        s->chg_events &= ~data;
+                        s->pwr_key_irq &= ~data;
+                        bes_ispi_pmu_irq_update(s);
+                    } else if (reg == BES_PMU_REG_CHARGER_CFG) {
                         bes_ispi_pmu_irq_update(s);
                     }
                     for (g = 0; !s->best1600 && g < 4; g++) {
@@ -506,12 +524,20 @@ static void bes_ispi_reset(DeviceState *dev)
     }
     s->pmu_gpio_isr = 0;
     s->pwr_key_irq = 0;
+    s->chg_events = 0;
     bes_ispi_pmu_irq_update(s);
 }
 
 static void bes_ispi_ac_on(void *opaque, int n, int level)
 {
-    BES_ISPI(opaque)->ac_on = level;
+    BesIspiState *s = BES_ISPI(opaque);
+    uint16_t cfg = s->regs_slave[ISPI_CS_PMU][BES_PMU_REG_CHARGER_CFG];
+
+    if (s->ac_on != !!level) {
+        s->ac_on = level;
+        s->chg_events |= bes_charger_edge(cfg, level);
+        bes_ispi_pmu_irq_update(s);
+    }
 }
 
 /* hal_gpio 164 is active-low (bit 9 of PMU reg 0x5E, inverted by ROM) */

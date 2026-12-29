@@ -516,10 +516,77 @@ static void test_optical(void)
     qtest_quit(s);
 }
 
+/* BEST1600 AP ISPI, PMU CS0, bank 0. */
+#define AP_ISPI_DATA 0x5000a008
+#define AP_USB 0x50100000
+
+static void pmu_write(QTestState *s, unsigned reg, uint16_t val)
+{
+    qtest_writel(s, AP_ISPI_DATA, (reg << 18) | (val << 2));
+}
+
+static uint16_t charger_status(QTestState *s)
+{
+    qtest_writel(s, AP_ISPI_DATA, (1u << 26) | (0x5e << 18));
+    return qtest_readl(s, AP_ISPI_DATA) >> 2;
+}
+
+static void test_charge_only(void)
+{
+    QTestState *s = init_board("");
+
+    /* No edge on enabling detection while the cable is already present. */
+    qtest_qom_set_bool(s, "/machine", "battery-charging", true);
+    pmu_write(s, 0x05, 0x0708);
+    g_assert_cmphex(charger_status(s), ==, 4);
+    qtest_qom_set_bool(s, "/machine", "battery-charging", false);
+    g_assert_cmphex(charger_status(s), ==, 2);
+    pmu_write(s, 0x05, 0x1f08);
+    g_assert_cmphex(charger_status(s), ==, 0x12);
+
+    /* Raw events survive a second edge and clear independently. */
+    qtest_qom_set_bool(s, "/machine", "battery-charging", true);
+    g_assert_cmphex(charger_status(s), ==, 0x1f);
+    pmu_write(s, 0x5e, 2);
+    g_assert_cmphex(charger_status(s), ==, 0x0d);
+    pmu_write(s, 0x5e, 0x0d);
+    qtest_qom_set_bool(s, "/machine", "battery-charging", true);
+    g_assert_cmphex(charger_status(s), ==, 4);
+
+    /* A power supply allows local core reset but sends no USB packets. */
+    qtest_writel(s, AP_USB + 0x800, 7);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0x800), ==, 7);
+    qtest_writel(s, AP_USB + 0x10, 1);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0x10), ==, 0x80000000);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0x800), ==, 0);
+    qtest_writel(s, AP_USB + 0x14, UINT32_MAX);
+    qtest_writel(s, AP_USB + 0x908, UINT32_MAX);
+    qtest_writel(s, AP_USB + 0xb28, UINT32_MAX);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0x14), ==, 0);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0x908), ==, 0);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0xb28), ==, 0);
+    qtest_qom_set_bool(s, "/machine", "battery-charging", false);
+    g_assert_cmphex(charger_status(s), ==, 0x12);
+    /* In device mode global NAK requests complete without a data host. */
+    qtest_writel(s, AP_USB + 0x804, 0x280);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0x804), ==, 0x0c);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0x14), ==, 0xc0);
+    qtest_writel(s, AP_USB + 0x10, 0x30);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0x10), ==, 0x80000000);
+    qtest_writel(s, AP_USB + 0x804, 0x100);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0x14), ==, 0x80);
+    qtest_writel(s, AP_USB + 0x804, 0x400);
+    g_assert_cmphex(qtest_readl(s, AP_USB + 0x14), ==, 0);
+    pmu_write(s, 0x5e, 0x12);
+    g_assert_cmphex(charger_status(s), ==, 0);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best1600/power/charger", test_charge_only);
         qtest_add_func("/best1600/sensor/optical", test_optical);
         qtest_add_func("/best1600/gnss/power", test_gnss_power);
         qtest_add_func("/best1600/audio/filesystem", test_audio_fs);
