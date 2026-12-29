@@ -379,71 +379,117 @@ static void best1502x_btc_running(void *opaque, int line, int level)
 }
 
 /*
- * The second M33 runs the firmware's CP tasks, including the speech
- * encoder on 1503 and the audio NuttX image on 1502X. The cores share
- * SRAM and PSRAM, but have independent NVIC, SysTick and reset vectors.
- * hal_cmu_cp_start_cpu stores SP and the Thumb entry at CP_VTOR before
- * releasing H_CP. The register lives in AON_CMU on 1503/1502P and in
- * MCU_CMU on 1502X.
+ * Separate NVIC, SysTick and reset vectors, shared SRAM and PSRAM.
+ * The AP writes SP and the Thumb entry before releasing each core.
  */
-typedef struct Best15xxCp {
+typedef struct Best15xxPeer {
     ARMCPU *cpu;
+    MemoryRegion bus;
     const uint32_t *vtor;
-} Best15xxCp;
+} Best15xxPeer;
 
-static void best15xx_cp_run(void *opaque, int line, int level)
+static void best15xx_run(void *opaque, int line, int level)
 {
-    Best15xxCp *cp = opaque;
-    uint64_t id = arm_cpu_mp_affinity(cp->cpu);
+    Best15xxPeer *peer = opaque;
+    ARMCPU *cpu = peer->cpu;
+    uint64_t id = arm_cpu_mp_affinity(cpu);
 
-    if (level && cp->cpu->power_state == PSCI_OFF) {
-        /* The early clock/reset sweep also releases H_CP. Address zero
-         * is the AP's synthetic boot ROM, never the CP boot vector. */
-        if (!(*cp->vtor & ~0x7fu)) {
+    if (level && cpu->power_state == PSCI_OFF) {
+        /* Ignore the early reset sweep. Address zero is AP boot ROM. */
+        if (!(*peer->vtor & ~0x7fu)) {
             return;
         }
-        cp->cpu->init_svtor = *cp->vtor & ~0x7fu;
+        cpu->init_svtor = *peer->vtor & ~0x7fu;
         arm_set_cpu_on_and_reset(id);
-    } else if (!level && cp->cpu->power_state != PSCI_OFF) {
+    } else if (!level && cpu->power_state != PSCI_OFF) {
         arm_set_cpu_off(id);
     }
+}
+
+static DeviceState *best15xx_m33(MachineState *ms, const char *name,
+                                 Clock *sysclk, Clock *refclk,
+                                 MemoryRegion *bus, bool secondary)
+{
+    DeviceState *core = qdev_new(TYPE_ARMV7M);
+
+    object_property_add_child(OBJECT(ms), name, OBJECT(core));
+    qdev_prop_set_uint32(core, "num-irq", BEST1503_NUM_IRQ);
+    qdev_prop_set_uint8(core, "num-prio-bits", BEST1503_NUM_PRIO_BITS);
+    qdev_prop_set_string(core, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m33"));
+    qdev_prop_set_bit(core, "enable-bitband", true);
+    /* Eight MPU regions on hardware. The firmware checks MPU_TYPE. */
+    qdev_prop_set_uint32(core, "mpu-ns-regions", 8);
+    qdev_prop_set_uint32(core, "mpu-s-regions", 8);
+    qdev_prop_set_bit(core, "start-powered-off", secondary);
+    qdev_connect_clock_in(core, "cpuclk", sysclk);
+    qdev_connect_clock_in(core, "refclk", refclk);
+    object_property_set_link(OBJECT(core), "memory", OBJECT(bus), &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(core), &error_fatal);
+    return core;
+}
+
+static DeviceState *best15xx_peer(MachineState *ms, const char *name,
+                                  DeviceState *cmu, const char *pin,
+                                  const uint32_t *vtor,
+                                  Clock *sysclk, Clock *refclk)
+{
+    Best15xxPeer *peer = g_new0(Best15xxPeer, 1);
+    DeviceState *core;
+
+    memory_region_init_alias(&peer->bus, NULL, name, get_system_memory(),
+                             0, 1ull << 32);
+    core = best15xx_m33(ms, name, sysclk, refclk, &peer->bus, true);
+    peer->cpu = ARMV7M(core)->cpu;
+    peer->vtor = vtor;
+    qemu_register_reset(best1503_cpu_reset, peer->cpu);
+    if (vtor) {
+        qdev_connect_gpio_out_named(cmu, pin, 0,
+                                    qemu_allocate_irq(best15xx_run, peer, 0));
+    }
+    return core;
+}
+
+static void best15xx_timer(DeviceState *core, uint32_t addr, uint32_t freq,
+                           int irq0, int irq1)
+{
+    DeviceState *tmr = qdev_new("sp804");
+
+    qdev_prop_set_uint32(tmr, "freq0", freq);
+    qdev_prop_set_uint32(tmr, "freq1", freq);
+    qdev_prop_set_bit(tmr, "split-irq", irq1 >= 0);
+    /* Counting zero avoids waking one tick before the guest deadline. */
+    qdev_prop_set_bit(tmr, "count-zero", true);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(tmr), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(tmr), 0, addr);
+    sysbus_connect_irq(SYS_BUS_DEVICE(tmr), 0, qdev_get_gpio_in(core, irq0));
+    if (irq1 >= 0) {
+        sysbus_connect_irq(SYS_BUS_DEVICE(tmr), 1, qdev_get_gpio_in(core, irq1));
+    }
+}
+
+static I2CBus *best15xx_i2c(DeviceState *core, uint32_t addr, int irq)
+{
+    DeviceState *i2c = qdev_new(TYPE_BES_I2C);
+
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(i2c), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(i2c), 0, addr);
+    sysbus_connect_irq(SYS_BUS_DEVICE(i2c), 0, qdev_get_gpio_in(core, irq));
+    return I2C_BUS(qdev_get_child_bus(i2c, "i2c"));
 }
 
 static DeviceState *best15xx_cp_init(MachineState *machine, DeviceState *ap,
                                      DeviceState *cmu, const uint32_t *vtor,
                                      Clock *sysclk, Clock *refclk)
 {
-    static Best15xxCp peer;
-    static MemoryRegion bus;
-    DeviceState *cp = qdev_new(TYPE_ARMV7M);
-    DeviceState *timer = qdev_new("sp804");
+    DeviceState *cp = best15xx_peer(machine, "cp", cmu, "cp-run", vtor,
+                                    sysclk, refclk);
 
-    object_property_add_child(OBJECT(machine), "cp", OBJECT(cp));
-    qdev_prop_set_uint32(cp, "num-irq", BEST1503_NUM_IRQ);
-    qdev_prop_set_uint8(cp, "num-prio-bits", BEST1503_NUM_PRIO_BITS);
-    qdev_prop_set_string(cp, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m33"));
-    qdev_prop_set_bit(cp, "enable-bitband", true);
-    qdev_prop_set_uint32(cp, "mpu-ns-regions", 8);
-    qdev_prop_set_uint32(cp, "mpu-s-regions", 8);
-    qdev_prop_set_bit(cp, "start-powered-off", true);
-    qdev_connect_clock_in(cp, "cpuclk", sysclk);
-    qdev_connect_clock_in(cp, "refclk", refclk);
-    memory_region_init_alias(&bus, NULL, "best15xx.cp_bus",
-                             get_system_memory(), 0, 1ull << 32);
-    object_property_set_link(OBJECT(cp), "memory", OBJECT(&bus),
-                             &error_fatal);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(cp), &error_fatal);
-    peer.cpu = ARMV7M(cp)->cpu;
-    /* BES uses SCB->AFR[1:0] to distinguish AP (0) and CP (1).
-     * Without it the CP installs its mailbox handlers in the AP's OS
-     * instead of its own RAM vector table (e.g. n66nfc 3.1.35). */
-    SET_IDREG(&peer.cpu->isar, ID_AFR0, 1);
-    peer.vtor = vtor;
-    qemu_register_reset(best1503_cpu_reset, peer.cpu);
-    if (vtor) {
-        qdev_connect_gpio_out_named(cmu, "cp-run", 0,
-            qemu_allocate_irq(best15xx_cp_run, &peer, 0));
-    }
+    /*
+     * BES uses SCB->AFR[1:0] to distinguish AP (0) and CP (1).
+     * Otherwise the CP installs its mailbox handlers in the AP's OS
+     * instead of its own RAM vector table (e.g. n66nfc 3.1.35).
+     */
+    SET_IDREG(&ARMV7M(cp)->cpu->isar, ID_AFR0, 1);
 
     for (int i = 0; i < 16; i++) {
         DeviceState *target = i < 8 ? ap : cp;
@@ -453,12 +499,7 @@ static DeviceState *best15xx_cp_init(MachineState *machine, DeviceState *ap,
                                     qdev_get_gpio_in(target, irq));
     }
     /* MCU_TIMER2 shares IRQ 62 between its two counters. */
-    qdev_prop_set_uint32(timer, "freq0", BEST1503_SLOW_TIMER_FRQ);
-    qdev_prop_set_uint32(timer, "freq1", BEST1503_SLOW_TIMER_FRQ);
-    qdev_prop_set_bit(timer, "count-zero", true);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(timer), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(timer), 0, 0x40004000);
-    sysbus_connect_irq(SYS_BUS_DEVICE(timer), 0, qdev_get_gpio_in(cp, 62));
+    best15xx_timer(cp, 0x40004000, BEST1503_SLOW_TIMER_FRQ, 62, -1);
     return cp;
 }
 
@@ -505,21 +546,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
     clock_set_hz(refclk, BEST1503_SLOW_TIMER_FRQ);
 
     /* ---- CPU + NVIC + SysTick ---- */
-    armv7m = qdev_new(TYPE_ARMV7M);
-    object_property_add_child(OBJECT(machine), "armv7m", OBJECT(armv7m));
-    qdev_prop_set_uint32(armv7m, "num-irq", BEST1503_NUM_IRQ);
-    qdev_prop_set_uint8(armv7m, "num-prio-bits", BEST1503_NUM_PRIO_BITS);
-    qdev_prop_set_string(armv7m, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m33"));
-    qdev_prop_set_bit(armv7m, "enable-bitband", true);
-    /* 真机（BES1503）MPU 为 8 个 region；QEMU 的 cortex-m33 默认 16，
-     * 固件/Canopus 会读 MPU_TYPE.DREGION 校验。 */
-    qdev_prop_set_uint32(armv7m, "mpu-ns-regions", 8);
-    qdev_prop_set_uint32(armv7m, "mpu-s-regions", 8);
-    qdev_connect_clock_in(armv7m, "cpuclk", sysclk);
-    qdev_connect_clock_in(armv7m, "refclk", refclk);
-    object_property_set_link(OBJECT(armv7m), "memory",
-                             OBJECT(sysmem), &error_fatal);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(armv7m), &error_fatal);
+    armv7m = best15xx_m33(machine, "armv7m", sysclk, refclk, sysmem, false);
     g_cpu = ARMV7M(armv7m)->cpu;
 
     /* ---- flash：bes_flash 设备持有存储后端，XIP/cached/NC 三别名共享 ----
@@ -720,19 +747,8 @@ static void best1503_init(MachineState *machine, BesImage *img,
                                qdev_get_gpio_in(nvic, uarts[i].irq));
         }
         for (i = 0; i < ARRAY_SIZE(timers); i++) {
-            DeviceState *tmr = qdev_new("sp804");
-            qdev_prop_set_uint32(tmr, "freq0", timers[i].freq);
-            qdev_prop_set_uint32(tmr, "freq1", timers[i].freq);
-            /* BES 硬件两子定时器分接两路 NVIC，不做 OR 合并 */
-            qdev_prop_set_bit(tmr, "split-irq", true);
-            /* 计数含 0 态：Load + 1 个周期才中断（避免 hwtimer 提早 1 tick 报 irq early 不再重装导致睡眠死锁） */
-            qdev_prop_set_bit(tmr, "count-zero", true);
-            sysbus_realize_and_unref(SYS_BUS_DEVICE(tmr), &error_fatal);
-            sysbus_mmio_map(SYS_BUS_DEVICE(tmr), 0, timers[i].base);
-            sysbus_connect_irq(SYS_BUS_DEVICE(tmr), 0,
-                               qdev_get_gpio_in(nvic, timers[i].irq0));
-            sysbus_connect_irq(SYS_BUS_DEVICE(tmr), 1,
-                               qdev_get_gpio_in(nvic, timers[i].irq1));
+            best15xx_timer(nvic, timers[i].base, timers[i].freq,
+                           timers[i].irq0, timers[i].irq1);
         }
     }
 
@@ -832,12 +848,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
         int i;
 
         for (i = 0; i < ARRAY_SIZE(i2cs); i++) {
-            DeviceState *i2c = qdev_new(TYPE_BES_I2C);
-            sysbus_realize_and_unref(SYS_BUS_DEVICE(i2c), &error_fatal);
-            sysbus_mmio_map(SYS_BUS_DEVICE(i2c), 0, i2cs[i].base);
-            sysbus_connect_irq(SYS_BUS_DEVICE(i2c), 0,
-                               qdev_get_gpio_in(nvic, i2cs[i].irq));
-            i2c_bus[i] = I2C_BUS(qdev_get_child_bus(i2c, "i2c"));
+            i2c_bus[i] = best15xx_i2c(nvic, i2cs[i].base, i2cs[i].irq);
         }
     }
 
