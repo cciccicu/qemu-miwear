@@ -39,6 +39,19 @@ static void vl_receive(void *opaque, const uint8_t *buf, int len)
 {
     VLMailbox *m = opaque;
 
+    if (m->claimed && m->abandoned) {
+        /*
+         * A disconnected client's frame still belongs to the guest. Reply
+         * to the new client with a length-only (busy) transport frame.
+         * Never overwrite the mailbox or queue work behind the old request.
+         */
+        uint8_t busy[4];
+
+        stl_le_p(busy, sizeof(busy));
+        qemu_chr_fe_write(&m->chr, busy, sizeof(busy));
+        qemu_chr_fe_disconnect(&m->chr);
+        return;
+    }
     if (m->claimed || len > VL_CAPACITY - m->received) {
         qemu_chr_fe_disconnect(&m->chr);
         return;
