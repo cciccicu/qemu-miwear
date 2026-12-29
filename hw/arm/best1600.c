@@ -406,6 +406,14 @@ static void best1600_init(MachineState *ms, BesImage *img, const BesBoard *board
             .ac_on = qdev_get_gpio_in_named(ispi, "ac-on", 0),
         };
 
+        if (board->charger.type) {
+            I2CSlave *charger = i2c_slave_create_simple(
+                sens_i2c[board->charger.bus], board->charger.type,
+                board->charger.addr);
+
+            battery.charger_vbus = qdev_get_gpio_in_named(DEVICE(charger),
+                                                         "vbus", 0);
+        }
         bes_machine_attach_battery(ms, &battery);
     }
 }

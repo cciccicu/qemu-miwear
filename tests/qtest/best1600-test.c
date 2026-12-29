@@ -32,7 +32,7 @@ static void make_image(const char *path, uint32_t offset)
                                       NULL));
 }
 
-static QTestState *init_board(const char *extra)
+static QTestState *init_profile(const char *profile, const char *extra)
 {
     g_autofree char *dir = g_dir_make_tmp("best1600-XXXXXX", NULL);
     g_autofree char *ap = NULL, *tee = NULL, *bth = NULL;
@@ -48,13 +48,18 @@ static QTestState *init_board(const char *extra)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(ftruncate(fd, 4 * 1024 * 1024), ==, 0);
     close(fd);
-    s = qtest_initf("-M miwear,profile=n62,sensor-nor='%s' -kernel '%s' %s",
-                    bth, ap, extra);
+    s = qtest_initf("-M miwear,profile=%s,sensor-nor='%s' -kernel '%s' %s",
+                    profile, bth, ap, extra);
     unlink(bth);
     unlink(tee);
     unlink(ap);
     rmdir(dir);
     return s;
+}
+
+static QTestState *init_board(const char *extra)
+{
+    return init_profile("n62", extra);
 }
 
 #define TABLE     0x2048b000
@@ -542,6 +547,56 @@ static uint16_t charger_status(QTestState *s)
     return qtest_readl(s, AP_ISPI_DATA) >> 2;
 }
 
+#define SENS_I2C 0x58004000
+
+static uint8_t da9168_read(QTestState *s, uint8_t reg)
+{
+    qtest_writel(s, SENS_I2C + 0x10, reg);
+    qtest_writel(s, SENS_I2C + 0x10, 0x700); /* restart, read, stop */
+    return qtest_readl(s, SENS_I2C + 0x10);
+}
+
+static void da9168_write(QTestState *s, uint8_t reg, uint8_t value)
+{
+    qtest_writel(s, SENS_I2C + 0x10, reg);
+    qtest_writel(s, SENS_I2C + 0x10, value | 0x200);
+}
+
+static void test_da9168(void)
+{
+    QTestState *s = init_profile("o63", "");
+
+    qtest_writel(s, SENS_I2C + 4, 0x68);
+    qtest_writel(s, SENS_I2C + 0x6c, 1);
+    g_assert_cmphex(da9168_read(s, 0x42), ==, 0xe7);
+    da9168_write(s, 0x42, 0);
+    g_assert_cmphex(da9168_read(s, 0x42), ==, 0xe7);
+    g_assert_cmphex(da9168_read(s, 0), ==, 3);
+    da9168_write(s, 0x16, 4);
+    qtest_qom_set_bool(s, "/machine", "battery-charging", true);
+    g_assert_cmphex(da9168_read(s, 0), ==, 11);
+    g_assert_cmphex(da9168_read(s, 3), ==, 0);
+    g_assert_cmphex(da9168_read(s, 5), ==, 8);
+    g_assert_cmphex(da9168_read(s, 5), ==, 0);
+    qtest_qom_set_bool(s, "/machine", "battery-charging", true);
+    g_assert_cmphex(da9168_read(s, 5), ==, 0);
+    da9168_write(s, 0x16, 5);
+    g_assert_cmphex(da9168_read(s, 3), ==, 4);
+    da9168_write(s, 0x15, 8);
+    g_assert_cmphex(da9168_read(s, 3), ==, 0);
+    da9168_write(s, 0x15, 0);
+    da9168_write(s, 0x0f, 0x80);
+    qtest_qom_set_bool(s, "/machine", "battery-charging", false);
+    g_assert_cmphex(da9168_read(s, 3), ==, 0);
+    g_assert_cmphex(da9168_read(s, 5), ==, 8);
+    g_assert_cmphex(da9168_read(s, 5), ==, 8);
+    da9168_write(s, 5, 8);
+    g_assert_cmphex(da9168_read(s, 5), ==, 0);
+    da9168_write(s, 0x12, 1);
+    g_assert_cmphex(da9168_read(s, 0x16), ==, 0x0e);
+    qtest_quit(s);
+}
+
 static void test_charge_only(void)
 {
     QTestState *s = init_board("");
@@ -597,6 +652,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best1600/power/da9168", test_da9168);
         qtest_add_func("/best1600/power/charger", test_charge_only);
         qtest_add_func("/best1600/sensor/optical", test_optical);
         qtest_add_func("/best1600/gnss/power", test_gnss_power);

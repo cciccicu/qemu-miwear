@@ -11,6 +11,7 @@ system_ss.add(when: 'CONFIG_BES_ISPI', if_true: files('bes_ispi.c', 'bes_dwc2.c'
 system_ss.add(when: 'CONFIG_BEST1700_CMU', if_true: files('best1700_cmu.c', 'best1600_audio.c'))
 system_ss.add(when: 'CONFIG_BEST1700_DSI', if_true: files('best1700_dsi.c'))
 system_ss.add(when: 'CONFIG_CW2215', if_true: files('cw2215.c'))
+system_ss.add(when: 'CONFIG_DA9168', if_true: files('da9168.c'))
 system_ss.add(when: 'CONFIG_SY6103X', if_true: files('sy6103x.c'))
 system_ss.add(when: 'CONFIG_SC7061', if_true: files('sc7061.c'))
 system_ss.add(when: 'CONFIG_HP4560X', if_true: files('hp4560x.c'))

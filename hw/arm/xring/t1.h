@@ -191,7 +191,7 @@ struct XRingState {
         int64_t tick;
         uint64_t in, out;
     } gauge;
-    struct XRingCharger *charger;
+    struct I2CSlave *charger;
     QEMUTimer adc_clock;
     int64_t rtc_epoch;
     uint32_t rtc_latched;

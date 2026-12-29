@@ -32,6 +32,7 @@
 #include "hw/input/raydium_ts.h"
 #include "hw/misc/cw2215.h"
 #include "hw/misc/bes_btss.h"
+#include "hw/misc/da9168.h"
 #include "hw/misc/sy6103x.h"
 #include "hw/misc/sgm25062.h"
 #include "hw/misc/nci_nfcc.h"
@@ -1097,7 +1098,10 @@ static const BesBoard bes_boards[] = {
             { TYPE_MSPC120, 1, 0x64, -1 },
         },
         .battery = { .pmu_ac_on = true },
-        .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
+        /* O63 SENS 3.100.032 selects pack 1 at 270..470 mV on ADC4.
+         * The 220..260 mV strap selects pack 0 (charge inhibited). */
+        .gpadc_mv = { 900, 450, 900, 900, 370, 450, 450 },
+        .charger = { TYPE_DA9168, 0, 0x68, -1 },
         /* O63 3.100.032 hyn_worker_process swaps electrode axes. */
         .keys = {
             { "home", Q_KEY_CODE_HOME, 117, true },
