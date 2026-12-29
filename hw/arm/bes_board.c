@@ -27,6 +27,7 @@
 #include "hw/sensor/bmi270.h"
 #include "hw/sensor/icm42607p.h"
 #include "hw/sensor/hx3507d.h"
+#include "hw/sensor/mspc120.h"
 #include "hw/input/raydium_ts.h"
 #include "hw/misc/cw2215.h"
 #include "hw/misc/bes_btss.h"
@@ -910,7 +911,10 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
-        .sensor_i2c = { { TYPE_AK09919C, 4, 0x0e, -1 } },
+        .sensor_i2c = {
+            { TYPE_AK09919C, 4, 0x0e, -1 },
+            { TYPE_MSPC120, 1, 0x64, -1 },
+        },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         /* N62S AP+0x7088ae: three key records. */
@@ -936,7 +940,10 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
-        .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
+        .sensor_i2c = {
+            { TYPE_AK09919C, 1, 0x0e, -1 },
+            { TYPE_MSPC120, 1, 0x64, -1 },
+        },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -960,7 +967,10 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
-        .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
+        .sensor_i2c = {
+            { TYPE_AK09919C, 1, 0x0e, -1 },
+            { TYPE_MSPC120, 1, 0x64, -1 },
+        },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -984,7 +994,10 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
-        .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
+        .sensor_i2c = {
+            { TYPE_AK09919C, 1, 0x0e, -1 },
+            { TYPE_MSPC120, 1, 0x64, -1 },
+        },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         .keys = {
@@ -1009,7 +1022,10 @@ static const BesBoard bes_boards[] = {
         .light = { "hx322x", 1, 0x2b, -1, .part_no = 0x73 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
-        .sensor_i2c = { { TYPE_AK09919C, 1, 0x0e, -1 } },
+        .sensor_i2c = {
+            { TYPE_AK09919C, 1, 0x0e, -1 },
+            { TYPE_MSPC120, 1, 0x64, -1 },
+        },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
         /* O63 3.100.032 hyn_worker_process swaps electrode axes. */
@@ -1569,6 +1585,10 @@ void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus)
         dev = i2c_slave_create_simple(bus, chip->type, chip->addr);
         if (object_dynamic_cast(OBJECT(dev), TYPE_AK09919C)) {
             bms->mag_input = OBJECT(dev);
+        } else if (object_dynamic_cast(OBJECT(dev), TYPE_MSPC120)) {
+            bms->baro_input = (BesAnalogInput) {
+                OBJECT(dev), mspc120_environment, mspc120_status,
+            };
         } else if (object_dynamic_cast(OBJECT(dev), "dps310")) {
             bms->baro_input = (BesAnalogInput) {
                 OBJECT(dev), dps310_environment, dps310_status,
