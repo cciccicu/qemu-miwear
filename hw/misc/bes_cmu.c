@@ -47,6 +47,8 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "hw/core/cpu.h"
+#include "hw/core/qdev-clock.h"
+#include "qemu/bitops.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/bes_cmu.h"
 #include "trace.h"
@@ -305,6 +307,15 @@ static void bes_cmu_write(void *opaque, hwaddr offset, uint64_t value,
     }
     if (idx < ARRAY_SIZE(s->regs)) {
         s->regs[idx] = value;
+        if (offset == 0x10c) {
+            /*
+             * I2S0 master bit clock on BEST1502X/P. The divider
+             * encodes N - 2, with a 196.608 MHz audio PLL.
+             */
+            unsigned div = extract32(value, 13, 13) + 2;
+
+            clock_update_hz(s->i2s0, 196608000 / div);
+        }
     }
 }
 
@@ -323,6 +334,7 @@ static void bes_cmu_reset(DeviceState *dev)
     BesCmuState *s = BES_CMU(dev);
     int i;
 
+    clock_update_hz(s->i2s0, 0);
     memset(s->regs, 0, sizeof(s->regs));
     memset(s->setclr_state, 0, sizeof(s->setclr_state));
     s->isirq_ind = 0;
@@ -344,6 +356,7 @@ static void bes_cmu_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->iomem, OBJECT(dev), &bes_cmu_ops, s,
                           "bes.cmu", 0x400);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
+    s->i2s0 = qdev_init_clock_out(dev, "i2s0");
     qdev_init_gpio_out_named(dev, &s->cp_run, "cp-run", 1);
     qdev_init_gpio_out_named(dev, s->cp_ipc, "cp-ipc", 16);
     qdev_init_gpio_out_named(dev, s->intersys_irq, "intersys-irq", 4);

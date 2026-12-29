@@ -28,8 +28,6 @@
 #define CODEC_TX_PHASE   0x0ec
 #define CODEC_RX_PHASE   0x0f0
 
-#define TICK_NS (5 * SCALE_MS)
-
 /*
  * Resampler phases are 2.30, relative to the 24 MHz crystal. The
  * 48 kHz family uses 24.576 MHz (TX ratio 1.024, RX reciprocal).
@@ -114,7 +112,7 @@ static void update_request(BesCodecFifo *f)
     qemu_set_irq(f->request, f->dma && f->credits);
 }
 
-static void grant(BesCodecFifo *f, int64_t elapsed)
+void bes_audio_grant(BesCodecFifo *f, int64_t elapsed)
 {
     uint64_t units;
     unsigned frames;
@@ -141,28 +139,26 @@ static void bes_codec_tick(void *opaque)
 {
     BesCodecState *s = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    int64_t elapsed = MIN(now - s->last_tick, 4 * TICK_NS);
+    int64_t elapsed = MIN(now - s->last_tick, 4 * BES_AUDIO_TICK_NS);
 
     s->last_tick = now;
-    grant(&s->rx, elapsed);
-    grant(&s->tx, elapsed);
+    bes_audio_grant(&s->rx, elapsed);
+    bes_audio_grant(&s->tx, elapsed);
     if (s->rx.format.channels || s->tx.format.channels) {
-        timer_mod(s->timer, now + TICK_NS);
+        timer_mod(s->timer, now + BES_AUDIO_TICK_NS);
     }
 }
 
-static void configure(BesCodecState *s, bool playback, WearPcmFormat fmt,
-                      bool dma, bool flush)
+void bes_audio_configure(BesCodecFifo *f, WearPcm *pcm, bool playback,
+                         WearPcmFormat fmt, bool dma, bool flush)
 {
-    BesCodecFifo *f = playback ? &s->tx : &s->rx;
-
     if (flush || !wear_pcm_same(f->format, fmt)) {
         f->credits = 0;
         f->fraction = 0;
         if (flush) {
-            wear_pcm_flush(s->pcm, playback);
+            wear_pcm_flush(pcm, playback);
         }
-        wear_pcm_configure(s->pcm, playback, fmt);
+        wear_pcm_configure(pcm, playback, fmt);
         f->format = fmt;
     }
     f->dma = dma;
@@ -176,13 +172,15 @@ static void bes_codec_update(BesCodecState *s)
     uint32_t tx_flush = BIT(s->best1502 ? 7 : 4);
     uint32_t rx_dma = BIT(s->best1502 ? 11 : 8);
 
-    configure(s, false, adc_format(s), ctrl & rx_dma, flush & (tx_flush - 1));
-    configure(s, true, dac_format(s), ctrl & (rx_dma << 1), flush & tx_flush);
+    bes_audio_configure(&s->rx, s->pcm, false, adc_format(s), ctrl & rx_dma,
+                        flush & (tx_flush - 1));
+    bes_audio_configure(&s->tx, s->pcm, true, dac_format(s),
+                        ctrl & (rx_dma << 1), flush & tx_flush);
     if (!s->rx.format.channels && !s->tx.format.channels) {
         timer_del(s->timer);
     } else if (!timer_pending(s->timer)) {
         s->last_tick = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-        timer_mod(s->timer, s->last_tick + TICK_NS);
+        timer_mod(s->timer, s->last_tick + BES_AUDIO_TICK_NS);
     }
 }
 
@@ -210,6 +208,23 @@ static uint64_t bes_codec_read(void *opaque, hwaddr offset, unsigned size)
     return value;
 }
 
+void bes_audio_push(BesCodecFifo *f, WearPcm *pcm, uint32_t value,
+                    unsigned size)
+{
+    unsigned count = size == 4 && f->format.bits == 16 ? 2 : 1;
+
+    if (f->dma) {
+        count = MIN(count, f->credits);
+    }
+    for (unsigned i = 0; i < count; i++) {
+        wear_pcm_write(pcm, value >> (16 * i));
+    }
+    f->credits -= MIN(f->credits, count);
+    if (!f->credits) {
+        update_request(f);
+    }
+}
+
 static void bes_codec_write(void *opaque, hwaddr offset, uint64_t value,
                             unsigned size)
 {
@@ -218,18 +233,7 @@ static void bes_codec_write(void *opaque, hwaddr offset, uint64_t value,
     uint32_t *reg = &s->regs[offset / 4];
 
     if (offset == CODEC_FIFO) {
-        unsigned count = size == 4 && f->format.bits == 16 ? 2 : 1;
-
-        if (f->dma) {
-            count = MIN(count, f->credits);
-        }
-        for (unsigned i = 0; i < count; i++) {
-            wear_pcm_write(s->pcm, value >> (16 * i));
-        }
-        f->credits -= MIN(f->credits, count);
-        if (!f->credits) {
-            update_request(f);
-        }
+        bes_audio_push(f, s->pcm, value, size);
         return;
     }
     trace_bes_codec_config(offset, value);

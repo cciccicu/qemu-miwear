@@ -17,12 +17,15 @@
 #define REG_SYSTEM       0x09
 #define REG_INITIALIZED  0x90
 #define REG_COEFFICIENT  0xa2
+#define REG_TSIGNAL      0xaf
 #define REG_DIGITAL      0xbd
 #define REG_BOOST        0xc0
 
 #define SYSTEM_OFF       BIT(0)
 #define SYSTEM_RESET     BIT(1)
 #define SYSTEM_AMP       BIT(3)
+#define TSIGNAL_ENABLE   BIT(3)
+#define TSIGNAL_OFF      BIT(14)
 #define PLL_LOCK         BIT(1)
 #define BOOST_READY      BIT(15)
 
@@ -96,6 +99,10 @@ static uint8_t fs1818_read(I2CSlave *dev)
         break;
     case REG_STATUS:
         value = on ? PLL_LOCK : 0;
+        break;
+    case REG_TSIGNAL:
+        value = (value & ~TSIGNAL_OFF) |
+                (value & TSIGNAL_ENABLE ? 0 : TSIGNAL_OFF);
         break;
     case REG_DIGITAL:
         value = on && (s->regs[REG_SYSTEM] & SYSTEM_AMP) ? BIT(1) : 0;

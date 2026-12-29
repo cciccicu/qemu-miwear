@@ -45,6 +45,7 @@
 #include "hw/misc/best1700_dsi.h"
 #include "hw/misc/bes_dma.h"
 #include "hw/misc/bes_codec.h"
+#include "hw/misc/bes_i2s.h"
 #include "hw/misc/bes_btdump.h"
 #include "hw/misc/bes_gpio.h"
 #include "hw/misc/bes_psc.h"
@@ -87,6 +88,8 @@
 #define BEST1503_DMA1_IRQ         4
 #define BEST1503_CODEC_RX_DMA_REQ 0
 #define BEST1503_CODEC_TX_DMA_REQ 1
+#define BEST1502_I2S0_BASE        0x4000f000
+#define BEST1502_I2S0_TX_DMA_REQ  5
 #define BEST1503_FLASH1_DMA_REQ   6
 /* best1502p：DMA1 外设表（p65 0x3C2E1EF8）0b 1c 0d ...，外设 28 在下标 1，
  * 数据口表同下标为 0x40500008 */
@@ -1147,6 +1150,17 @@ static void best1503_init(MachineState *machine, BesImage *img,
                 qdev_get_gpio_in_named(dma[0], "dma-req",
                                        BEST1503_CODEC_TX_DMA_REQ));
             wear_pcm_attach(BES_CODEC(codec)->pcm, OBJECT(machine));
+        }
+        if (board->amplifier.type) {
+            DeviceState *i2s = qdev_new(TYPE_BES_I2S);
+
+            qdev_connect_clock_in(i2s, "bclk", qdev_get_clock_out(cmu, "i2s0"));
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(i2s), &error_fatal);
+            sysbus_mmio_map(SYS_BUS_DEVICE(i2s), 0, BEST1502_I2S0_BASE);
+            sysbus_connect_irq(SYS_BUS_DEVICE(i2s), 0,
+                qdev_get_gpio_in_named(dma[0], "dma-req",
+                                       BEST1502_I2S0_TX_DMA_REQ));
+            wear_pcm_attach_speaker(BES_I2S(i2s)->pcm, OBJECT(machine));
         }
         if (is_1502x) {
             DeviceState *dump = qdev_new(TYPE_BES_BTDUMP);

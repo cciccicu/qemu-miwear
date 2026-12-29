@@ -311,6 +311,65 @@ static void amplifier_write(QTestState *s, uint32_t bus, uint8_t reg,
     qtest_writel(s, bus + 0x10, 0x200 | (value & 0xff));
 }
 
+static void test_i2s_playback(void)
+{
+    g_autofree char *nand = NULL;
+    QTestState *s = init_board("p65", "best1502p", &nand);
+    const unsigned i2s = 0x4000f000;
+    QDict *status, *out;
+
+    g_assert_false(qtest_qom_get_bool(s, "/machine", "speaker-capture"));
+    qtest_qom_set_bool(s, "/machine", "speaker-capture", true);
+    qtest_writel(s, 0x4000010c, (384 - 2) << 13); /* 16 kHz, 32 BCLK */
+    qtest_writel(s, i2s, 1);
+    qtest_writel(s, i2s + 0x34, 2);
+    qtest_writel(s, i2s + 0x2c, 1);
+    qtest_writel(s, i2s + 8, 1);
+    qtest_writel(s, i2s + 0x1c8, 2);
+    qtest_writel(s, RAM, 0x76543210);
+    qtest_writel(s, DMA + 0x30, 1);
+    qtest_writel(s, CH0, RAM);
+    qtest_writel(s, CH0 + 4, i2s + 0x240);
+    qtest_writel(s, CH0 + 12, 0x04249140); /* 160 two-slot frames */
+    qtest_writel(s, CH0 + 16, 0x941); /* memory to request 5 */
+    qtest_clock_step(s, 5000000);
+    g_assert_cmphex(qtest_readl(s, CH0), ==, RAM);
+    qtest_writel(s, i2s + 0xc, 1);
+    qtest_clock_step(s, 5000000);
+    status = machine_dict(s, "speaker-status");
+    g_assert_true(qdict_get_bool(status, "active"));
+    g_assert_cmpint(qdict_get_int(status, "rate"), ==, 16000);
+    g_assert_cmpint(qdict_get_int(status, "channels"), ==, 2);
+    g_assert_cmpint(qdict_get_int(status, "frames"), ==, 80);
+    qobject_unref(status);
+    out = machine_dict(s, "speaker-output");
+    g_assert_true(g_str_has_prefix(qdict_get_str(out, "pcm"), "EDJUdg"));
+    qobject_unref(out);
+
+    qtest_writel(s, i2s + 8, 0);
+    qtest_clock_step(s, 5000000);
+    status = machine_dict(s, "speaker-status");
+    g_assert_cmpint(qdict_get_int(status, "frames"), ==, 80);
+    g_assert_cmpint(qdict_get_int(status, "stops"), ==, 1);
+    qobject_unref(status);
+    qtest_writel(s, 0x4000010c, (128 - 2) << 13);
+    qtest_writel(s, i2s + 8, 1);
+    qtest_clock_step(s, 5000000);
+    status = machine_dict(s, "speaker-status");
+    g_assert_cmpint(qdict_get_int(status, "rate"), ==, 48000);
+    g_assert_cmpint(qdict_get_int(status, "frames"), ==, 160);
+    g_assert_cmpint(qdict_get_int(status, "stream_frames"), ==, 80);
+    qobject_unref(status);
+    status = machine_dict(s, "pcm-status");
+    g_assert_cmpint(qdict_get_int(qdict_get_qdict(status, "playback"),
+                                  "frames"), ==, 0);
+    qobject_unref(status);
+    qtest_system_reset(s);
+    g_assert_false(qtest_qom_get_bool(s, "/machine", "speaker-capture"));
+    qtest_quit(s);
+    unlink(nand);
+}
+
 static void test_amplifier(void)
 {
     static const struct {
@@ -346,6 +405,10 @@ static void test_amplifier(void)
         g_assert_cmphex(i2c_read_be(s, bus, 0, 2) & 2, ==, 2);
         g_assert_cmphex(i2c_read_be(s, bus, 0xc0, 2), ==, 0x942e);
         amplifier_write(s, bus, 9, 8);
+        amplifier_write(s, bus, 0xaf, 0x3008);
+        g_assert_cmphex(i2c_read_be(s, bus, 0xaf, 2), ==, 0x3008);
+        amplifier_write(s, bus, 0xaf, 0x3000);
+        g_assert_cmphex(i2c_read_be(s, bus, 0xaf, 2), ==, 0x7000);
         g_assert_cmphex(i2c_read_be(s, bus, 0xbd, 2) & 2, ==, 2);
         amplifier_write(s, bus, 9, 1);
         g_assert_cmphex(i2c_read_be(s, bus, 0xbd, 2) & 2, ==, 0);
@@ -769,6 +832,7 @@ int main(int argc, char **argv)
         qtest_add_func("/best15xx/sens/1502x", test_hub_x);
         qtest_add_func("/best15xx/sens/1502p", test_hub_p);
         qtest_add_func("/best15xx/pcm/amplifier", test_amplifier);
+        qtest_add_func("/best15xx/pcm/speaker", test_i2s_playback);
         qtest_add_func("/best15xx/pcm/dma", test_pcm_dma);
         qtest_add_func("/best15xx/pcm/queue", test_pcm_queue);
         qtest_add_func("/best15xx/pcm/capture", test_pcm_capture);

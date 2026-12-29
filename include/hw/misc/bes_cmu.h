@@ -17,6 +17,7 @@ struct BesCmuState {
     SysBusDevice parent_obj;
     MemoryRegion iomem;         /* register window (0x400) */
     bool lpu_gated;
+    Clock *i2s0;
 
     uint32_t regs[0x400 / 4];
     uint32_t setclr_state[16];  /* shared state words of set/clr pairs */

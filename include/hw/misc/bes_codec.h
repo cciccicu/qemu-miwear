@@ -13,6 +13,7 @@
 OBJECT_DECLARE_SIMPLE_TYPE(BesCodecState, BES_CODEC)
 
 #define BES_CODEC_MMIO_SIZE 0x1000
+#define BES_AUDIO_TICK_NS (5 * SCALE_MS)
 
 typedef struct BesCodecFifo {
     qemu_irq request;
@@ -21,6 +22,13 @@ typedef struct BesCodecFifo {
     uint32_t fraction;
     bool dma;
 } BesCodecFifo;
+
+/* Shared CODEC and I2S DMA pacing. Only FIFO accesses transfer samples. */
+void bes_audio_grant(BesCodecFifo *f, int64_t elapsed);
+void bes_audio_push(BesCodecFifo *f, WearPcm *pcm, uint32_t value,
+                    unsigned size);
+void bes_audio_configure(BesCodecFifo *f, WearPcm *pcm, bool playback,
+                         WearPcmFormat fmt, bool dma, bool flush);
 
 struct BesCodecState {
     SysBusDevice parent_obj;

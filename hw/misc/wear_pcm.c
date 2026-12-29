@@ -385,3 +385,29 @@ void wear_pcm_attach(WearPcm *p, Object *machine)
     object_property_add(machine, "pcm-output", "any",
                         pcm_output, NULL, NULL, p);
 }
+
+static void speaker_status(Object *obj, Visitor *v, const char *name,
+                           void *opaque, Error **errp)
+{
+    WearPcm *p = opaque;
+    QDict *tx = describe_stream(&p->tx);
+    QObject *result = QOBJECT(tx);
+
+    describe_window(p, tx);
+    visit_type_any(v, name, &result, errp);
+    qobject_unref(result);
+}
+
+/*
+ * The external amplifier can run concurrently with the internal DAC.
+ * Separate opt-in capture and window counters preserve both signals.
+ */
+void wear_pcm_attach_speaker(WearPcm *p, Object *machine)
+{
+    object_property_add(machine, "speaker-status", "any",
+                        speaker_status, NULL, NULL, p);
+    object_property_add(machine, "speaker-capture", "bool",
+                        pcm_capture_get, pcm_capture_set, NULL, p);
+    object_property_add(machine, "speaker-output", "any",
+                        pcm_output, NULL, NULL, p);
+}

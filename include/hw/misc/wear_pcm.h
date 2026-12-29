@@ -32,6 +32,7 @@ WearPcm *wear_pcm_new(void);
 void wear_pcm_free(WearPcm *pcm);
 void wear_pcm_reset(WearPcm *pcm);
 void wear_pcm_attach(WearPcm *pcm, Object *machine);
+void wear_pcm_attach_speaker(WearPcm *pcm, Object *machine);
 
 /*
  * A zero channel count stops that direction. Sample counters advance on
