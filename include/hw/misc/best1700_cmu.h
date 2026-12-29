@@ -68,7 +68,6 @@ struct Best1700CmuState {
 
 /* pair the intersys mailbox halves of the MCU_CMU and the BTH_CMU */
 void best1600_audio_link(MemoryRegion *ram, qemu_irq notify);
-void best1600_mailboxes(DeviceState *ap, DeviceState *bth, DeviceState *sens);
 
 void best1700_cmu_link_intersys(Best1700CmuState *mcu, Best1700CmuState *bth);
 

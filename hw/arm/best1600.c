@@ -22,6 +22,7 @@
 #include "hw/misc/bes_image.h"
 #include "hw/misc/bes_flash.h"
 #include "hw/misc/best1700_cmu.h"
+#include "hw/misc/bes_mailbox.h"
 #include "hw/misc/bes_ispi.h"
 #include "hw/misc/bes_psram.h"
 #include "hw/misc/bes_dma.h"
