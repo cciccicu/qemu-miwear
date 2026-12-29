@@ -928,7 +928,8 @@ static const BesBoard bes_boards[] = {
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
         .sensor_i2c = {
             { TYPE_AK09919C, 4, 0x0e, -1 },
-            { TYPE_MSPC120, 1, 0x64, -1 },
+            /* MSPC500. SENS 0x611e1a accepts 0x0e or 0x11. */
+            { TYPE_MSPC120, 1, 0x64, -1, .part_no = 0x0e },
         },
         .battery = { .pmu_ac_on = true },
         .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
@@ -1366,6 +1367,17 @@ static void connect_panel_signal(DeviceState *gpio, int gpio_count,
     }
 }
 
+static I2CSlave *bes_add_sensor(I2CBus *bus, const BesBoardI2C *chip)
+{
+    I2CSlave *dev = i2c_slave_new(chip->type, chip->addr);
+
+    if (chip->part_no) {
+        qdev_prop_set_uint8(DEVICE(dev), "chip-id", chip->part_no);
+    }
+    i2c_slave_realize_and_unref(dev, bus, &error_fatal);
+    return dev;
+}
+
 void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                            DeviceState *gpio, DeviceState *lcdc, int gpio_count,
                            DeviceState *pmu, int pmu_base)
@@ -1450,13 +1462,9 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
     }
 
     if (board->light.type) {
-        I2CSlave *light = i2c_slave_new(board->light.type, board->light.addr);
+        I2CSlave *light = bes_add_sensor(i2c_bus[board->light.bus],
+                                         &board->light);
 
-        if (board->light.part_no) {
-            qdev_prop_set_uint8(DEVICE(light), "chip-id", board->light.part_no);
-        }
-        i2c_slave_realize_and_unref(light, i2c_bus[board->light.bus],
-                                    &error_fatal);
         if (object_dynamic_cast(OBJECT(light), "hx322x")) {
             bms->light_input = (BesAnalogInput) {
                 OBJECT(light), hx322x_light, hx322x_status,
@@ -1597,7 +1605,7 @@ void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus)
         if (!chip->type || chip->bus != index) {
             continue;
         }
-        dev = i2c_slave_create_simple(bus, chip->type, chip->addr);
+        dev = bes_add_sensor(bus, chip);
         if (object_dynamic_cast(OBJECT(dev), TYPE_AK09919C)) {
             bms->mag_input = OBJECT(dev);
         } else if (object_dynamic_cast(OBJECT(dev), TYPE_MSPC120)) {

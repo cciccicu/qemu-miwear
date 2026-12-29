@@ -1,5 +1,5 @@
 /*
- * MSPC120 pressure transducer for XRING and BES sensor processors.
+ * MSPC120 and MSPC500 pressure sensors for XRING and BES processors.
  * Digital interface inferred from the o62m SP and its calibration math.
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -7,6 +7,7 @@
 #include "qemu/log.h"
 #include "qemu/bswap.h"
 #include "hw/i2c/i2c.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/sensor/mspc120.h"
 #include "qobject/qdict.h"
 
@@ -15,7 +16,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(MSPC120State, MSPC120)
 struct MSPC120State {
     I2CSlave parent;
     bool pointer, active, latched;
-    uint8_t addr, regs[256];
+    uint8_t addr, regs[256], chip_id;
     int32_t pa, centi_c;
     uint64_t reads, writes, samples;
 };
@@ -25,9 +26,21 @@ struct MSPC120State {
  * into coefficients near {70000, 4096, 0, 0, 0, 0, 0, 0}.
  * The driver, not this peripheral, applies compensation and filtering.
  */
-static const uint8_t baro_trim[] = {
+static const uint8_t mspc120_trim[18] = {
     0x9c, 0x40, 0x50, 0x00, 0x1f, 0x40, 0x7f, 0xff, 0x00,
     0x00, 0x00, 0x75, 0x30, 0x75, 0x00, 0x30, 0x75, 0x30,
+};
+
+/*
+ * The MSPC500 (ID 0x0e) uses a different OTP layout. N62S SENS at
+ * 0x611e52 decodes nine big-endian words. The first two give offset
+ * 2 * 35000 Pa and slope 4096 Pa per 2^18 counts. The other words
+ * zero the higher-order terms. This keeps the raw transfer function
+ * identical for both parts, including the signed temperature code.
+ */
+static const uint8_t mspc500_trim[18] = {
+    0x88, 0xb8, 0x10, 0x00, 0x1f, 0x40, 0x7f, 0xee, 0x00,
+    0x00, 0x00, 0x00, 0x75, 0x30, 0x01, 0xf4, 0x75, 0x30,
 };
 
 static void baro_reset(Object *obj, ResetType type)
@@ -38,8 +51,9 @@ static void baro_reset(Object *obj, ResetType type)
     b->pointer = b->latched = b->active = false;
     b->reads = b->writes = b->samples = 0;
     memset(b->regs, 0, sizeof(b->regs));
-    b->regs[0x10] = 0x13;
-    memcpy(&b->regs[0x14], baro_trim, sizeof(baro_trim));
+    b->regs[0x10] = b->chip_id;
+    memcpy(&b->regs[0x14], b->chip_id == 0x0e ? mspc500_trim : mspc120_trim,
+           sizeof(mspc120_trim));
 }
 
 /* The SP polls T and P in five separate I2C transfers. */
@@ -116,10 +130,15 @@ static uint8_t baro_read(I2CSlave *dev)
     return b->regs[reg];
 }
 
+static const Property baro_properties[] = {
+    DEFINE_PROP_UINT8("chip-id", MSPC120State, chip_id, 0x13),
+};
+
 static void baro_class_init(ObjectClass *oc, const void *data)
 {
     I2CSlaveClass *sc = I2C_SLAVE_CLASS(oc);
 
+    device_class_set_props(DEVICE_CLASS(oc), baro_properties);
     RESETTABLE_CLASS(oc)->phases.hold = baro_reset;
     sc->recv = baro_read;
     sc->send = baro_write;
