@@ -166,6 +166,8 @@ struct SDState {
     uint32_t psn;           /* eMMC product serial number (CID) */
     uint64_t rpmb_part_size;
     BlockBackend *blk;
+    BlockBackend *rpmb_state;
+    bool rpmb_io_error;
     uint8_t boot_config;
 
     const SDProto *proto;
@@ -197,6 +199,12 @@ struct SDState {
     uint32_t data_offset;
     size_t data_size;
     uint8_t data[512];
+    /* Read-only staging for a single eMMC CMD18. */
+    struct {
+        uint8_t *data;
+        uint32_t offset;
+        uint32_t left;
+    } burst;
     struct {
         uint32_t write_counter;
         uint8_t key[RPMB_KEY_MAC_LEN];
@@ -354,6 +362,7 @@ static enum SDCardModes sd_mode(SDState *sd)
     case sd_ready_state:
     case sd_identification_state:
         return sd_card_identification_mode;
+    case sd_sleep_state: /* eMMC, entered from standby via CMD5 */
     case sd_standby_state:
     case sd_transfer_state:
     case sd_sendingdata_state:
@@ -747,6 +756,26 @@ static const uint8_t sd_tuning_block_pattern4[64] = {
     0xbb, 0xff, 0xf7, 0xff,     0xf7, 0x7f, 0x7b, 0xde
 };
 
+/* JESD84-B51, tuning block for 8-bit HS200. */
+static const uint8_t emmc_tuning_block_pattern8[128] = {
+    0xff, 0xff, 0x00, 0xff, 0xff, 0xff, 0x00, 0x00,
+    0xff, 0xff, 0xcc, 0xcc, 0xcc, 0x33, 0xcc, 0xcc,
+    0xcc, 0x33, 0x33, 0xcc, 0xcc, 0xcc, 0xff, 0xff,
+    0xff, 0xee, 0xff, 0xff, 0xff, 0xee, 0xee, 0xff,
+    0xff, 0xff, 0xdd, 0xff, 0xff, 0xff, 0xdd, 0xdd,
+    0xff, 0xff, 0xff, 0xbb, 0xff, 0xff, 0xff, 0xbb,
+    0xbb, 0xff, 0xff, 0xff, 0x77, 0xff, 0xff, 0xff,
+    0x77, 0x77, 0xff, 0x77, 0xbb, 0xdd, 0xee, 0xff,
+    0xff, 0xff, 0xff, 0x00, 0xff, 0xff, 0xff, 0x00,
+    0x00, 0xff, 0xff, 0xcc, 0xcc, 0xcc, 0x33, 0xcc,
+    0xcc, 0xcc, 0x33, 0x33, 0xcc, 0xcc, 0xcc, 0xff,
+    0xff, 0xff, 0xee, 0xff, 0xff, 0xff, 0xee, 0xee,
+    0xff, 0xff, 0xff, 0xdd, 0xff, 0xff, 0xff, 0xdd,
+    0xdd, 0xff, 0xff, 0xff, 0xbb, 0xff, 0xff, 0xff,
+    0xbb, 0xbb, 0xff, 0xff, 0xff, 0x77, 0xff, 0xff,
+    0xff, 0x77, 0x77, 0xff, 0x77, 0xbb, 0xdd, 0xee,
+};
+
 static int sd_req_crc_validate(SDRequest *req)
 {
     uint8_t buffer[5];
@@ -957,6 +986,7 @@ static void sd_reset(DeviceState *dev)
     sd->dat_lines = 0xf;
     sd->cmd_line = true;
     sd->multi_blk_cnt = 0;
+    sd->burst.left = 0;
 }
 
 static bool sd_get_inserted(SDState *sd)
@@ -1065,6 +1095,9 @@ static int sd_vmstate_pre_load(void *opaque)
 {
     SDState *sd = opaque;
 
+    /* Buffered sectors are derived data. Resume at the migrated cursor. */
+    sd->burst.left = 0;
+
     /* If the OCR state is not included (prior versions, or not
      * needed), then the OCR must be set as powered up. If the OCR state
      * is included, this will be replaced by the state restore.
@@ -1121,6 +1154,48 @@ static void sd_blk_read(SDState *sd, uint64_t addr, uint32_t len)
     if (!sd->blk || blk_pread(sd->blk, addr, len, sd->data, 0) < 0) {
         fprintf(stderr, "sd_blk_read: read error on host side\n");
     }
+}
+
+/*
+ * CMD23 declares the exact length of the next transaction. A typical
+ * Vela exFAT read is 64 sectors. Submit consecutive user-area sectors
+ * together, but retain the card's block boundaries, counters and stop
+ * command semantics. No data is reused by a later command, across media
+ * changes or for boot partitions or RPMB.
+ */
+static bool emmc_read_burst(SDState *sd, uint32_t len)
+{
+    const uint32_t limit = 64 * KiB;
+    uint32_t count;
+    int ret;
+
+    if (!sd->burst.left) {
+        count = MIN(sd->multi_blk_cnt, limit / len);
+        count = MIN(count, (sd->size - sd->data_start) / len);
+        if (count <= 1) {
+            sd_blk_read(sd, sd->data_start, len);
+            return true;
+        }
+        if (!sd->burst.data) {
+            sd->burst.data = g_malloc(limit);
+        }
+        trace_sdcard_read_block(sd->data_start, count * len);
+        ret = blk_pread(sd->blk, sd->data_start + sd_part_offset(sd),
+                        count * len, sd->burst.data, 0);
+        if (ret < 0) {
+            error_report("eMMC CMD18 at 0x%" PRIx64 " (%u bytes): %s",
+                         sd->data_start, count * len, strerror(-ret));
+            sd->card_status |= CC_ERROR;
+            sd->state = sd_transfer_state;
+            return false;
+        }
+        sd->burst.offset = 0;
+        sd->burst.left = count;
+    }
+    memcpy(sd->data, sd->burst.data + sd->burst.offset, len);
+    sd->burst.offset += len;
+    sd->burst.left--;
+    return true;
 }
 
 static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
@@ -1240,6 +1315,80 @@ static void emmc_rpmb_blk_read(SDState *sd, uint64_t addr, uint32_t len)
                                  lduw_be_p(&sd->rpmb.result.result));
 }
 
+/*
+ * Optional private backing for programmed eMMC state. Sector zero does
+ * not belong to any guest partition. An erased sector denotes a blank
+ * device. No preset keys, no change to guest authentication or checks.
+ * Preserve the last single-block write with the counter, so that the
+ * data can be completed after an interruption between the two writes.
+ */
+#define RPMB_NV_TAG "QEMURPM1"
+#define RPMB_NV_KEY 16
+#define RPMB_NV_DATA 64
+
+static bool rpmb_store_state(SDState *sd, const uint8_t *key,
+                             uint32_t counter, uint16_t block,
+                             const uint8_t *data)
+{
+    uint8_t buf[512] = { 0 };
+
+    if (!sd->rpmb_state) {
+        return true;
+    }
+    memcpy(buf, RPMB_NV_TAG, 8);
+    stl_le_p(buf + 8, counter);
+    stw_le_p(buf + 12, block);
+    memcpy(buf + RPMB_NV_KEY, key, RPMB_KEY_MAC_LEN);
+    if (data) {
+        memcpy(buf + RPMB_NV_DATA, data, RPMB_DATA_LEN);
+    }
+    if (blk_pwrite(sd->rpmb_state, 0, sizeof(buf), buf, BDRV_REQ_FUA) < 0) {
+        sd->rpmb_io_error = true;
+        return false;
+    }
+    return true;
+}
+
+static void rpmb_load_state(SDState *sd, Error **errp)
+{
+    BlockBackend *nv = sd->rpmb_state;
+    uint8_t buf[512];
+    uint32_t counter;
+    uint64_t pos;
+
+    if (!sd->blk || !sd->rpmb_part_size || sd->preset_auth_key) {
+        error_setg(errp, "rpmb-state needs a backed RPMB without auth-key");
+        return;
+    }
+    if (blk_set_perm(nv, BLK_PERM_CONSISTENT_READ | BLK_PERM_WRITE,
+                     BLK_PERM_CONSISTENT_READ, errp) < 0) {
+        return;
+    }
+    if (blk_getlength(nv) < (int64_t)sizeof(buf) ||
+        blk_pread(nv, 0, sizeof(buf), buf, 0) < 0) {
+        error_setg(errp, "cannot read private RPMB state");
+        return;
+    }
+    if (buffer_is_zero(buf, sizeof(buf))) {
+        return;
+    }
+    pos = (uint64_t)lduw_le_p(buf + 12) * RPMB_DATA_LEN;
+    counter = ldl_le_p(buf + 8);
+    if (memcmp(buf, RPMB_NV_TAG, 8) || pos >= sd->rpmb_part_size) {
+        error_setg(errp, "invalid private RPMB state");
+        return;
+    }
+    if (counter && blk_pwrite(sd->blk, 2 * sd->boot_part_size + pos,
+                              RPMB_DATA_LEN, buf + RPMB_NV_DATA,
+                              BDRV_REQ_FUA) < 0) {
+        error_setg(errp, "could not complete RPMB write");
+        return;
+    }
+    memcpy(sd->rpmb.key, buf + RPMB_NV_KEY, RPMB_KEY_MAC_LEN);
+    sd->rpmb.write_counter = counter;
+    sd->rpmb.key_set = 1;
+}
+
 static void emmc_rpmb_blk_write(SDState *sd, uint64_t addr, uint32_t len)
 {
     RPMBDataFrame *frame = (RPMBDataFrame *)sd->data;
@@ -1255,6 +1404,15 @@ static void emmc_rpmb_blk_write(SDState *sd, uint64_t addr, uint32_t len)
     stw_be_p(&sd->rpmb.result.result, RPMB_RESULT_OK);
     stw_be_p(&sd->rpmb.result.req_resp, RPMB_RESP(req));
 
+    /*
+     * A failed host write may already have committed a new counter.
+     * Do not continue serving requests against stale state. The next
+     * realization either replays the journal or fails to open it.
+     */
+    if (sd->rpmb_io_error) {
+        stw_be_p(&sd->rpmb.result.result, RPMB_RESULT_GENERAL_FAILURE);
+        goto exit;
+    }
     if (!sd->rpmb.key_set && req != RPMB_REQ_PROGRAM_AUTH_KEY) {
         stw_be_p(&sd->rpmb.result.result, RPMB_RESULT_NO_AUTH_KEY);
         goto exit;
@@ -1263,6 +1421,10 @@ static void emmc_rpmb_blk_write(SDState *sd, uint64_t addr, uint32_t len)
     switch (req) {
     case RPMB_REQ_PROGRAM_AUTH_KEY:
         if (sd->rpmb.key_set) {
+            stw_be_p(&sd->rpmb.result.result, RPMB_RESULT_WRITE_FAILURE);
+            break;
+        }
+        if (!rpmb_store_state(sd, frame->key_mac, 0, 0, NULL)) {
             stw_be_p(&sd->rpmb.result.result, RPMB_RESULT_WRITE_FAILURE);
             break;
         }
@@ -1292,8 +1454,17 @@ static void emmc_rpmb_blk_write(SDState *sd, uint64_t addr, uint32_t len)
             break;
         }
         sd->rpmb.result.address = frame->address;
-        addr = lduw_be_p(&frame->address) * RPMB_DATA_LEN + sd_part_offset(sd);
-        if (blk_pwrite(sd->blk, addr, RPMB_DATA_LEN, frame->data, 0) < 0) {
+        addr = lduw_be_p(&frame->address) * RPMB_DATA_LEN;
+        if (addr >= sd->rpmb_part_size ||
+            !rpmb_store_state(sd, sd->rpmb.key, sd->rpmb.write_counter + 1,
+                              lduw_be_p(&frame->address), frame->data)) {
+            stw_be_p(&sd->rpmb.result.result, RPMB_RESULT_WRITE_FAILURE);
+            break;
+        }
+        addr += sd_part_offset(sd);
+        if (blk_pwrite(sd->blk, addr, RPMB_DATA_LEN, frame->data,
+                       sd->rpmb_state ? BDRV_REQ_FUA : 0) < 0) {
+            sd->rpmb_io_error = sd->rpmb_state != NULL;
             error_report("sd_blk_write: write error on host side");
             stw_be_p(&sd->rpmb.result.result, RPMB_RESULT_WRITE_FAILURE);
         } else {
@@ -1962,7 +2133,7 @@ static sd_rsp_type_t sd_cmd_SET_BLOCKLEN(SDState *sd, SDRequest req)
     if (sd->state != sd_transfer_state) {
         return sd_invalid_state_for_cmd(sd, req);
     }
-    if (req.arg > (1 << HWBLOCK_SHIFT)) {
+    if (!req.arg || req.arg > (1 << HWBLOCK_SHIFT)) {
         sd->card_status |= BLOCK_LEN_ERROR;
     } else {
         trace_sdcard_set_blocklen(req.arg);
@@ -2000,6 +2171,25 @@ static sd_rsp_type_t sd_cmd_SEND_TUNING_BLOCK(SDState *sd, SDRequest req)
     return sd_cmd_to_sendingdata(sd, req, 0,
                                  sd_tuning_block_pattern4,
                                  sizeof(sd_tuning_block_pattern4));
+}
+
+/* CMD21. The bus width is selected via SWITCH, not the SD RCA. */
+static sd_rsp_type_t emmc_cmd_SEND_TUNING_BLOCK(SDState *sd, SDRequest req)
+{
+    if (sd->state != sd_transfer_state) {
+        return sd_invalid_state_for_cmd(sd, req);
+    }
+
+    switch (sd->ext_csd[EXT_CSD_BUS_WIDTH]) {
+    case 1:
+        return sd_cmd_to_sendingdata(sd, req, 0, sd_tuning_block_pattern4,
+                                     sizeof(sd_tuning_block_pattern4));
+    case 2:
+        return sd_cmd_to_sendingdata(sd, req, 0, emmc_tuning_block_pattern8,
+                                     sizeof(emmc_tuning_block_pattern8));
+    default:
+        return sd_cmd_illegal(sd, req);
+    }
 }
 
 /* CMD23 */
@@ -2378,6 +2568,7 @@ static sd_rsp_type_t sd_normal_command(SDState *sd, SDRequest req)
             }
 
             sd->state = sd_sendingdata_state;
+            sd->burst.left = 0;
             sd->data_start = addr;
             sd->data_offset = 0;
             return sd_r1;
@@ -2515,7 +2706,13 @@ static size_t sd_do_command(SDState *sd, SDRequest *req,
         req->cmd &= 0x3f;
     }
 
-    if (sd->state == sd_sleep_state && req->cmd) {
+    /*
+     * Do not discard an addressed eMMC AWAKE before it can reach
+     * emmc_cmd_sleep_awake(). All other non-reset commands stay silent.
+     */
+    if (sd->state == sd_sleep_state && req->cmd &&
+        !(sd_is_emmc(sd) && req->cmd == 5 && !(req->arg & BIT(15)) &&
+          sd_req_rca_same(sd, *req))) {
         qemu_log_mask(LOG_GUEST_ERROR, "SD: Card is sleeping\n");
         rtype = sd_r0;
         goto send_response;
@@ -2664,7 +2861,6 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
 {
     unsigned int partition_access;
     int i;
-    const uint8_t *value = buf;
 
     if (!sd->blk || !blk_is_inserted(sd->blk)) {
         return length;
@@ -2696,11 +2892,13 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
         break;
 
     case 25:  /* CMD25:  WRITE_MULTIPLE_BLOCK */
-        /*
-         * Only read one byte at a time. We will be called again with the
-         * remaining.
-         */
-        length = 1;
+        /* Consume at most one card block per bus callback. Preserve
+         * partial writes, per-block protection checks and CMD23 count. */
+        if (sd->data_offset >= sd->blk_len || sd->blk_len > sizeof(sd->data)) {
+            sd->card_status |= BLOCK_LEN_ERROR;
+            return length;
+        }
+        length = MIN(length, sd->blk_len - sd->data_offset);
 
         if (sd->data_offset == 0) {
             /* Start of the block - let's check the address is valid */
@@ -2715,7 +2913,8 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
                 }
             }
         }
-        sd->data[sd->data_offset++] = value[0];
+        memcpy(sd->data + sd->data_offset, buf, length);
+        sd->data_offset += length;
         if (sd->data_offset >= sd->blk_len) {
             /* TODO: Check CRC before committing */
             sd->state = sd_programming_state;
@@ -2812,7 +3011,6 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
     const uint8_t dummy_byte = 0x00;
     unsigned int partition_access;
     uint32_t io_len;
-    uint8_t *value = buf;
 
     if (!sd->blk || !blk_is_inserted(sd->blk)) {
         memset(buf, dummy_byte, length);
@@ -2844,6 +3042,7 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
     case 13: /* ACMD13: SD_STATUS */
     case 17: /* CMD17:  READ_SINGLE_BLOCK */
     case 19: /* CMD19:  SEND_TUNING_BLOCK (SD) */
+    case 21: /* CMD21:  SEND_TUNING_BLOCK (eMMC) */
     case 22: /* ACMD22: SEND_NUM_WR_BLOCKS */
     case 30: /* CMD30:  SEND_WRITE_PROT */
     case 51: /* ACMD51: SEND_SCR */
@@ -2852,27 +3051,36 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
         break;
 
     case 18:  /* CMD18:  READ_MULTIPLE_BLOCK */
-        /*
-         * We will only read one byte at a time. We will be called again with
-         * the remaining buffer.
-         */
-        length = 1;
+        if (sd->data_offset >= io_len || io_len > sizeof(sd->data)) {
+            sd->card_status |= BLOCK_LEN_ERROR;
+            memset(buf, dummy_byte, length);
+            return length;
+        }
+        length = MIN(length, io_len - sd->data_offset);
 
         if (sd->data_offset == 0) {
             if (!address_in_range(sd, "READ_MULTIPLE_BLOCK",
                                   sd->data_start, io_len)) {
-                *value = dummy_byte;
+                memset(buf, dummy_byte, length);
                 return length;
             }
             partition_access = sd->ext_csd[EXT_CSD_PART_CONFIG]
                     & EXT_CSD_PART_CONFIG_ACC_MASK;
             if (partition_access == EXT_CSD_PART_CONFIG_ACC_RPMB) {
                 emmc_rpmb_blk_read(sd, sd->data_start, io_len);
+            } else if (sd_is_emmc(sd) && sd->multi_blk_cnt &&
+                       io_len == sizeof(sd->data) &&
+                       partition_access == EXT_CSD_PART_CONFIG_ACC_DEFAULT) {
+                if (!emmc_read_burst(sd, io_len)) {
+                    memset(buf, dummy_byte, length);
+                    return length;
+                }
             } else {
                 sd_blk_read(sd, sd->data_start, io_len);
             }
         }
-        *value = sd->data[sd->data_offset++];
+        memcpy(buf, sd->data + sd->data_offset, length);
+        sd->data_offset += length;
 
         if (sd->data_offset >= io_len) {
             sd->data_start += io_len;
@@ -3039,6 +3247,7 @@ static const SDProto sd_proto_emmc = {
         [17] = {2,  sd_adtc, "READ_SINGLE_BLOCK", sd_cmd_READ_SINGLE_BLOCK},
         [19] = {0,  sd_adtc, "BUSTEST_W", sd_cmd_unimplemented},
         [20] = {3,  sd_adtc, "WRITE_DAT_UNTIL_STOP", sd_cmd_unimplemented},
+        [21] = {2,  sd_adtc, "SEND_TUNING_BLOCK", emmc_cmd_SEND_TUNING_BLOCK},
         [23] = {2,  sd_ac,   "SET_BLOCK_COUNT", sd_cmd_SET_BLOCK_COUNT},
         [24] = {4,  sd_adtc, "WRITE_SINGLE_BLOCK", sd_cmd_WRITE_SINGLE_BLOCK},
         [26] = {4,  sd_adtc, "PROGRAM_CID", emmc_cmd_PROGRAM_CID},
@@ -3073,6 +3282,7 @@ static void sd_instance_finalize(Object *obj)
 {
     SDState *sd = SDMMC_COMMON(obj);
 
+    g_free(sd->burst.data);
     timer_free(sd->ocr_power_timer);
 }
 
@@ -3161,16 +3371,22 @@ static void sd_realize(DeviceState *dev, Error **errp)
         error_append_hint(errp,
                           "The boot partition size must be multiples of 128K"
                           "and not larger than 32640K.\n");
+        return;
     }
     if (!QEMU_IS_ALIGNED(sd->rpmb_part_size, 128 * KiB) ||
         sd->rpmb_part_size > 128 * 128 * KiB) {
-        char *size_str = size_to_str(sd->boot_part_size);
+        char *size_str = size_to_str(sd->rpmb_part_size);
 
         error_setg(errp, "Invalid RPMB partition size: %s", size_str);
         g_free(size_str);
         error_append_hint(errp,
                           "The RPMB partition size must be multiples of 128K"
                           "and not larger than 16384K.\n");
+        return;
+    }
+    if (sd_is_emmc(sd) && sd->rpmb_state) {
+        rpmb_load_state(sd, errp);
+        return;
     }
     if (sd_is_emmc(sd) && sd->preset_auth_key) {
         if (strlen(sd->preset_auth_key) != 64) {
@@ -3214,6 +3430,7 @@ static const Property sd_properties[] = {
 };
 
 static const Property emmc_properties[] = {
+    DEFINE_PROP_DRIVE("rpmb-state", SDState, rpmb_state),
     DEFINE_PROP_UINT64("boot-partition-size", SDState, boot_part_size, 0),
     DEFINE_PROP_UINT8("boot-config", SDState, boot_config, 0x0),
     DEFINE_PROP_UINT64("rpmb-partition-size", SDState, rpmb_part_size, 0),

@@ -98,6 +98,10 @@ struct SDHCIState {
     uint32_t quirks;
     uint8_t sd_spec_version;
     uint8_t uhs_mode;
+    bool auto_clock; /* Controller may ungate the core clock on demand */
+    bool dma_v4; /* Host v4 address, count and ADMA length modes */
+    uint32_t dma_rate; /* bytes/s, 0 keeps the existing synchronous model */
+    uint32_t dma_latency_us;
     /*
      * Write Protect pin default active low for detecting SD card
      * to be protected. Set wp_inverted to invert the signal.

@@ -308,6 +308,10 @@ extern const VMStateDescription sdhci_vmstate;
 
 #define DEFINE_SDHCI_COMMON_PROPERTIES(_state) \
     DEFINE_PROP_UINT8("sd-spec-version", _state, sd_spec_version, 2), \
+    DEFINE_PROP_BOOL("auto-clock", _state, auto_clock, false), \
+    DEFINE_PROP_BOOL("dma-v4", _state, dma_v4, false), \
+    DEFINE_PROP_UINT32("dma-rate", _state, dma_rate, 0), \
+    DEFINE_PROP_UINT32("dma-latency-us", _state, dma_latency_us, 0), \
     DEFINE_PROP_UINT8("uhs", _state, uhs_mode, UHS_NOT_SUPPORTED), \
     \
     /* Capabilities registers provide information on supported
