@@ -14,11 +14,13 @@
 #include "hw/core/irq.h"
 #include "qemu/bswap.h"
 #include "qemu/fifo8.h"
+#include "qemu/timer.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
 #include "qapi/qapi-builtin-visit.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
+#include "qobject/qnum.h"
 #include "migration/vmstate.h"
 
 #define TYPE_GH3020 "gh3020"
@@ -41,7 +43,17 @@ enum {
     FIFO_PORT = 0xaaaa,
     IRQ_WATERMARK = 0x20,
     FIFO_CAPACITY = 512,
+    CHANNELS = 8 * 4,
+    SIGNAL_CAPACITY = 4096,
+    CLOCK_HZ = 32000,
+    TICK_NS = NANOSECONDS_PER_SECOND / CLOCK_HZ,
 };
+
+typedef struct GHChannel {
+    uint8_t slot;
+    uint8_t rx;
+    uint32_t divider;
+} GHChannel;
 
 struct GH3020State {
     SSIPeripheral parent_obj;
@@ -55,6 +67,11 @@ struct GH3020State {
     Fifo8 fifo;
     qemu_irq irq;
     uint64_t submitted, read_bytes, discarded_bytes;
+    QEMUTimer *timer;
+    uint32_t signal[SIGNAL_CAPACITY];
+    uint32_t rate, count;
+    int64_t signal_ns, start_ns;
+    uint64_t ticks, overruns;
 };
 
 static void gh3020_reset(DeviceState *dev)
@@ -64,6 +81,9 @@ static void gh3020_reset(DeviceState *dev)
     memset(s->regs, 0, sizeof(s->regs));
     fifo8_reset(&s->fifo);
     s->submitted = s->read_bytes = s->discarded_bytes = 0;
+    timer_del(s->timer);
+    s->count = s->rate = 0;
+    s->ticks = s->overruns = 0;
     s->stream = false;
     s->address_hi = 0;
     qemu_irq_lower(s->irq);
@@ -80,6 +100,19 @@ static bool gh3020_active(GH3020State *s)
     return (gh3020_word(s, CONVERSION) & 1) != 0;
 }
 
+static void gh3020_push(GH3020State *s, uint32_t word)
+{
+    uint8_t data[4];
+
+    stl_be_p(data, word);
+    fifo8_push_all(&s->fifo, data, sizeof(data));
+    s->submitted++;
+    if (fifo8_num_used(&s->fifo) / 4 >= gh3020_word(s, FIFO_THRESHOLD)) {
+        s->regs[IRQ_STATUS + 1] |= IRQ_WATERMARK;
+        qemu_irq_raise(s->irq);
+    }
+}
+
 static void gh3020_input(Object *obj, Visitor *v, const char *name,
                          void *opaque, Error **errp)
 {
@@ -93,21 +126,15 @@ static void gh3020_input(Object *obj, Visitor *v, const char *name,
     for (uint32List *p = words; p; p = p->next) {
         count++;
     }
-    if (!gh3020_active(s)) {
+    if (s->count) {
+        error_setg(errp, "GH3020: disable the signal before sending raw words");
+    } else if (!gh3020_active(s)) {
         error_setg(errp, "GH3020: conversion is disabled");
     } else if (!count || count > fifo8_num_free(&s->fifo) / 4) {
         error_setg(errp, "GH3020: empty or oversized sample block");
     } else {
         for (uint32List *p = words; p; p = p->next) {
-            uint8_t data[4];
-
-            stl_be_p(data, p->value);
-            fifo8_push_all(&s->fifo, data, sizeof(data));
-        }
-        s->submitted += count;
-        if (fifo8_num_used(&s->fifo) / 4 >= gh3020_word(s, FIFO_THRESHOLD)) {
-            s->regs[IRQ_STATUS + 1] |= IRQ_WATERMARK;
-            qemu_set_irq(s->irq, 1);
+            gh3020_push(s, p->value);
         }
     }
     qapi_free_uint32List(words);
@@ -119,11 +146,11 @@ static void gh3020_input(Object *obj, Visitor *v, const char *name,
  * Report the clock divider, not a rounded rate. The application can
  * change the sequence and the active receivers while we are running.
  */
-static QList *gh3020_channels(GH3020State *s)
+static unsigned gh3020_channels(GH3020State *s, GHChannel *channels)
 {
     unsigned base = (gh3020_word(s, SAMPLE_RATE) & 0xff) + 1;
     unsigned mask = gh3020_word(s, SLOT_MASK);
-    QList *channels = qlist_new();
+    unsigned count = 0;
 
     for (unsigned i = 0; i < 8; i++) {
         unsigned seq = gh3020_word(s, SLOT_SEQUENCE + (i & ~1u));
@@ -141,19 +168,123 @@ static QList *gh3020_channels(GH3020State *s)
             continue;
         }
         for (unsigned rx = 0; rx < 4; rx++) {
-            QDict *item;
-
-            if (!(config & BIT(rx + 2))) {
-                continue;
+            if (config & BIT(rx + 2)) {
+                channels[count++] = (GHChannel) {
+                    slot, rx, base * ((config >> 8) + 1)
+                };
             }
-            item = qdict_new();
-            qdict_put_int(item, "slot", slot);
-            qdict_put_int(item, "rx", rx);
-            qdict_put_int(item, "divider", base * ((config >> 8) + 1));
-            qlist_append(channels, item);
         }
     }
-    return channels;
+    return count;
+}
+
+/*
+ * Optional cyclic input at the ADC, before tagging. A sample is held
+ * until the next source period. All receivers see the same signal.
+ * Timers follow the conversion clock, including slots with different
+ * dividers. Time spent with the converter off produces no FIFO words.
+ */
+static void gh3020_schedule(GH3020State *s, bool convert)
+{
+    GHChannel channels[CHANNELS];
+    uint32_t words[CHANNELS];
+    unsigned count, n = 0;
+    uint64_t advance = UINT64_MAX;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t deadline;
+    unsigned pos;
+
+    if (!convert) {
+        timer_del(s->timer);
+        s->start_ns = now;
+        s->ticks = 0;
+    }
+    if (!s->count || !gh3020_active(s)) {
+        return;
+    }
+    count = gh3020_channels(s, channels);
+    if (!count) {
+        return;
+    }
+    deadline = s->start_ns + s->ticks * TICK_NS;
+    pos = muldiv64(MAX(deadline - s->signal_ns, 0), s->rate,
+                   NANOSECONDS_PER_SECOND) % s->count;
+    for (unsigned i = 0; i < count; i++) {
+        const GHChannel *c = &channels[i];
+        unsigned rem = s->ticks % c->divider;
+
+        if (convert && !rem) {
+            words[n++] = (uint32_t)c->slot << 29 | c->rx << 27 |
+                         s->signal[pos];
+        }
+        advance = MIN(advance, c->divider - rem);
+    }
+    /* Never publish half of a simultaneous conversion. */
+    if (fifo8_num_free(&s->fifo) < n * 4) {
+        s->overruns += n;
+    } else {
+        for (unsigned i = 0; i < n; i++) {
+            gh3020_push(s, words[i]);
+        }
+    }
+    s->ticks += advance;
+    timer_mod(s->timer, s->start_ns + s->ticks * TICK_NS);
+}
+
+static void gh3020_tick(void *opaque)
+{
+    gh3020_schedule(opaque, true);
+}
+
+static void gh3020_set_signal(GH3020State *s, QDict *d, Error **errp)
+{
+    QList *samples = d ? qobject_to(QList, qdict_get(d, "samples")) : NULL;
+    int64_t rate = d ? qdict_get_try_int(d, "rate", -1) : -1;
+    g_autofree uint32_t *values = NULL;
+    unsigned count = 0;
+    const QListEntry *entry;
+
+    if (d && qdict_size(d) == 1 && qdict_get_try_bool(d, "clear", false)) {
+        s->rate = s->count = 0;
+        timer_del(s->timer);
+        return;
+    }
+    if (!samples || qdict_size(d) != 2 || rate < 1 || rate > CLOCK_HZ ||
+        !qlist_size(samples) || qlist_size(samples) > SIGNAL_CAPACITY) {
+        error_setg(errp, "GH3020: expected rate 1..%d and 1..%d samples",
+                   CLOCK_HZ, SIGNAL_CAPACITY);
+        return;
+    }
+    values = g_new(uint32_t, qlist_size(samples));
+    QLIST_FOREACH_ENTRY(samples, entry) {
+        QNum *num = qobject_to(QNum, qlist_entry_obj(entry));
+        uint64_t sample;
+
+        if (!num || !qnum_get_try_uint(num, &sample) || sample > 0xffffff) {
+            error_setg(errp, "GH3020: expected unsigned 24-bit sample");
+            return;
+        }
+        values[count++] = sample;
+    }
+    memcpy(s->signal, values, count * sizeof(values[0]));
+    s->rate = rate;
+    s->count = count;
+    s->signal_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    /* Updating the stimulus must not postpone the next conversion. */
+    if (!timer_pending(s->timer)) {
+        gh3020_schedule(s, false);
+    }
+}
+
+static void gh3020_signal(Object *obj, Visitor *v, const char *name,
+                         void *opaque, Error **errp)
+{
+    QObject *value = NULL;
+
+    if (visit_type_any(v, name, &value, errp)) {
+        gh3020_set_signal(GH3020(obj), qobject_to(QDict, value), errp);
+        qobject_unref(value);
+    }
 }
 
 static void gh3020_status(Object *obj, Visitor *v, const char *name,
@@ -162,10 +293,24 @@ static void gh3020_status(Object *obj, Visitor *v, const char *name,
     GH3020State *s = GH3020(obj);
     QDict *d = qdict_new();
     QObject *result = QOBJECT(d);
+    GHChannel channels[CHANNELS];
+    unsigned count = gh3020_channels(s, channels);
+    QList *list = qlist_new();
 
+    for (unsigned i = 0; i < count; i++) {
+        QDict *item = qdict_new();
+
+        qdict_put_int(item, "slot", channels[i].slot);
+        qdict_put_int(item, "rx", channels[i].rx);
+        qdict_put_int(item, "divider", channels[i].divider);
+        qlist_append(list, item);
+    }
+    qdict_put_int(d, "signal_rate", s->rate);
+    qdict_put_int(d, "signal_samples", s->count);
+    qdict_put_int(d, "overruns", s->overruns);
     qdict_put_bool(d, "enabled", gh3020_active(s));
     qdict_put_int(d, "slots", gh3020_word(s, SLOT_MASK) & 0xff);
-    qdict_put(d, "channels", gh3020_channels(s));
+    qdict_put(d, "channels", list);
     qdict_put_int(d, "threshold", gh3020_word(s, FIFO_THRESHOLD));
     qdict_put_int(d, "pending", gh3020_word(s, IRQ_STATUS));
     qdict_put_int(d, "words", fifo8_num_used(&s->fifo) / 4);
@@ -196,6 +341,14 @@ static void gh3020_write(GH3020State *s, unsigned reg, uint8_t val)
         fifo8_reset(&s->fifo);
         s->regs[IRQ_STATUS + 1] &= ~IRQ_WATERMARK;
         qemu_irq_lower(s->irq);
+    }
+    if (s->count && (reg == CONVERSION + 1 || reg == SAMPLE_RATE + 1 ||
+                     (reg >= SLOT_SEQUENCE && reg <= SLOT_MASK + 1 &&
+                      (reg & 1)) ||
+                     (reg >= SLOT_CONFIG &&
+                      reg < SLOT_CONFIG + SLOT_STRIDE * 8 &&
+                      (reg - SLOT_CONFIG) % SLOT_STRIDE == 1))) {
+        gh3020_schedule(s, false);
     }
 }
 
@@ -283,10 +436,18 @@ static uint32_t gh3020_transfer(SSIPeripheral *dev, uint32_t data)
     return 0;
 }
 
+static bool gh3020_valid_signal(void *opaque, int version_id)
+{
+    GH3020State *s = opaque;
+
+    return s->count <= SIGNAL_CAPACITY && s->rate <= CLOCK_HZ &&
+           (s->count == 0) == (s->rate == 0);
+}
+
 static const VMStateDescription vmstate_gh3020 = {
     .name = TYPE_GH3020,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_SSI_PERIPHERAL(parent_obj, GH3020State),
         VMSTATE_UINT8_ARRAY(regs, GH3020State, 0x800),
@@ -300,6 +461,15 @@ static const VMStateDescription vmstate_gh3020 = {
         VMSTATE_UINT64(submitted, GH3020State),
         VMSTATE_UINT64(read_bytes, GH3020State),
         VMSTATE_UINT64(discarded_bytes, GH3020State),
+        VMSTATE_TIMER_PTR(timer, GH3020State),
+        VMSTATE_UINT32_ARRAY(signal, GH3020State, SIGNAL_CAPACITY),
+        VMSTATE_UINT32(rate, GH3020State),
+        VMSTATE_UINT32(count, GH3020State),
+        VMSTATE_INT64(signal_ns, GH3020State),
+        VMSTATE_INT64(start_ns, GH3020State),
+        VMSTATE_UINT64(ticks, GH3020State),
+        VMSTATE_UINT64(overruns, GH3020State),
+        VMSTATE_VALIDATE("valid-signal", gh3020_valid_signal),
         VMSTATE_END_OF_LIST()
     },
 };
@@ -308,13 +478,17 @@ static void gh3020_realize(SSIPeripheral *dev, Error **errp)
 {
     GH3020State *s = GH3020(dev);
 
+    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gh3020_tick, s);
     qdev_init_gpio_out(DEVICE(dev), &s->irq, 1);
     fifo8_create(&s->fifo, FIFO_CAPACITY * 4);
 }
 
 static void gh3020_finalize(Object *obj)
 {
-    fifo8_destroy(&GH3020(obj)->fifo);
+    GH3020State *s = GH3020(obj);
+
+    timer_free(s->timer);
+    fifo8_destroy(&s->fifo);
 }
 
 static void gh3020_class_init(ObjectClass *klass, const void *data)
@@ -322,6 +496,8 @@ static void gh3020_class_init(ObjectClass *klass, const void *data)
     SSIPeripheralClass *sc = SSI_PERIPHERAL_CLASS(klass);
     DeviceClass *dc = DEVICE_CLASS(klass);
 
+    object_class_property_add(klass, "signal", "any", NULL,
+                              gh3020_signal, NULL, NULL);
     object_class_property_add(klass, "raw-samples", "any", NULL,
                               gh3020_input, NULL, NULL);
     object_class_property_add(klass, "status", "any", gh3020_status, NULL,

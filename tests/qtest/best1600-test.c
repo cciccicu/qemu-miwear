@@ -553,6 +553,90 @@ static void test_optical(void)
     qtest_quit(s);
 }
 
+static void test_optical_signal(void)
+{
+    QTestState *s = init_board("");
+    QDict *reply, *status;
+
+    qtest_writel(s, AP_GPIO0, OPTICAL_CS);
+    qtest_writel(s, AP_GPIO0 + 4, OPTICAL_CS);
+    qtest_writel(s, SENS_SPILCD, 0x70100);
+    qtest_writel(s, SENS_SPILCD + 4, 2);
+    optical_write(s, 4, 31);
+    optical_write(s, 0x100, 0x0405);
+    optical_write(s, 0x102, 0x0008);
+    optical_write(s, 0x108, 0x30);
+    optical_write(s, 0x17a, 0x6348); /* 10 Hz */
+    optical_write(s, 0x196, 0xc744); /* 5 Hz */
+    optical_write(s, 0x00a, 3);
+    qtest_qmp_assert_success(s,
+        "{'execute':'qom-set','arguments':{'path':'/machine/optical',"
+        "'property':'signal','value':{'rate':10,'samples':[1,2,3]}}}");
+    qtest_clock_step(s, 300000000);
+    g_assert_cmpint(optical_read(s, 0x50a, 2), ==, 0);
+    optical_write(s, 0, 1);
+    optical_enqueue(s, 1, 1, false);
+    qtest_clock_step(s, 99999999);
+    g_assert_cmpint(optical_read(s, 0x50a, 2), ==, 0);
+    qtest_clock_step(s, 1);
+    g_assert_cmpint(optical_read(s, 0x50a, 2), ==, 1);
+    g_assert_cmpint(optical_read(s, 0x508, 2), ==, 0);
+
+    /* Malformed replacement leaves the active source and phase intact. */
+    reply = qtest_qmp(s, "{'execute':'qom-set','arguments':"
+                      "{'path':'/machine/optical','property':'signal',"
+                      "'value':{'rate':1,'samples':[1,16777216]}}}");
+    g_assert_true(qdict_haskey(reply, "error"));
+    qobject_unref(reply);
+    qtest_clock_step(s, 100000000);
+    g_assert_cmpint(optical_read(s, 0x50a, 2), ==, 3);
+    g_assert_cmphex(optical_read(s, 0x508, 2), ==, 0x20);
+    g_assert_cmphex(optical_read(s, 0xaaaa, 4), ==, 0x88000002);
+    g_assert_cmphex(optical_read(s, 0xaaaa, 4), ==, 0xa0000003);
+    g_assert_cmphex(optical_read(s, 0xaaaa, 4), ==, 0x88000003);
+
+    /* Keep converter running, select only the slow channel. */
+    optical_write(s, 0x108, 0x20);
+    qtest_clock_step(s, 199999999);
+    qtest_qmp_assert_success(s,
+        "{'execute':'qom-set','arguments':{'path':'/machine/optical',"
+        "'property':'signal','value':{'rate':10,'samples':[8,9,10]}}}");
+    qtest_clock_step(s, 1);
+    g_assert_cmpint(optical_read(s, 0x50a, 2), ==, 1);
+    g_assert_cmphex(optical_read(s, 0xaaaa, 4), ==, 0xa0000008);
+    optical_write(s, 0, 0);
+    qtest_clock_step(s, 500000000);
+    g_assert_cmpint(optical_read(s, 0x50a, 2), ==, 0);
+
+    /* Leave only one word free for a simultaneous pair. */
+    optical_write(s, 0x108, 0x30);
+    optical_write(s, 0x17a, 0xc748);
+    optical_write(s, 0, 1);
+    qtest_clock_step(s, 200000000);
+    g_assert_cmpint(optical_read(s, 0x50a, 2), ==, 2);
+    optical_read(s, 0xaaaa, 4);
+    for (unsigned i = 0; i < 256; i++) {
+        qtest_clock_step(s, 200000000);
+    }
+    g_assert_cmpint(optical_read(s, 0x50a, 2), ==, 511);
+    reply = qtest_qmp(s, "{'execute':'qom-get','arguments':"
+                      "{'path':'/machine/optical','property':'status'}}");
+    status = qdict_get_qdict(reply, "return");
+    g_assert_cmpint(qdict_get_int(status, "overruns"), ==, 2);
+    g_assert_cmpint(qdict_get_int(status, "signal_samples"), ==, 3);
+    g_assert_cmpint(qdict_get_int(status, "signal_rate"), ==, 10);
+    qobject_unref(reply);
+    qtest_qmp_assert_success(s,
+        "{'execute':'qom-set','arguments':{'path':'/machine/optical',"
+        "'property':'signal','value':{'clear':true}}}");
+    optical_enqueue(s, 1, 1, true);
+    optical_write(s, 0, 0);
+    optical_write(s, 0, 1);
+    qtest_clock_step(s, 400000000);
+    g_assert_cmpint(optical_read(s, 0x50a, 2), ==, 0);
+    qtest_quit(s);
+}
+
 /* BEST1600 AP ISPI, PMU CS0, bank 0. */
 #define AP_ISPI_DATA 0x5000a008
 #define AP_USB 0x50100000
@@ -770,6 +854,8 @@ int main(int argc, char **argv)
         qtest_add_func("/best1600/sensor/pat9126", test_pat9126);
         qtest_add_func("/best1600/sensor/crown", test_crown);
         qtest_add_func("/best1600/sensor/optical", test_optical);
+        qtest_add_func("/best1600/sensor/optical-clock",
+                       test_optical_signal);
         qtest_add_func("/best1600/gnss/power", test_gnss_power);
         qtest_add_func("/best1600/audio/filesystem", test_audio_fs);
         qtest_add_func("/best1600/audio/media-client", test_media_client);
