@@ -7,7 +7,8 @@
  * Every transfer starts with a 16-bit command, high byte first; a read
  * returns the data of the last command written.
  *   - bootloader (enter_bootloader sub_C6E65A8 / sub_C153E94): after a
- *     reset, A0 01 AA enters it and A0 02 reads 55 B0; A0 01 00 leaves
+ *     reset, A0 01 AA enters it and A0 02 reads 55 B0; A0 01 00 or
+ *     the hyn92xx resume sequence A0 04 E8 leaves it
  *   - chip id (read_chip_id sub_C8EECF4 / sub_C154790), bootloader memory
  *     read sub_C6E5BC4: A0 10 <bank>, A0 0C <addr, little-endian>,
  *     A0 04 E4 starts it, A0 04 reads 0 when done, A0 18 reads the word.
@@ -117,14 +118,17 @@ typedef struct {
 struct HynitronTsState {
     I2CSlave parent_obj;
     qemu_irq irq;
+    qemu_irq wheel[2]; /* optional host wheel route to the crown */
     QemuInputHandlerState *input;
 
     /* properties */
+    bool native_gestures;
     uint32_t part_no;
     uint32_t module_id;
     uint32_t project_id;
     uint32_t fw_version;
     uint32_t fw_checksum;
+    uint32_t info_header;
     uint32_t tx_num;
     uint32_t rx_num;
     uint32_t width;
@@ -149,8 +153,10 @@ struct HynitronTsState {
     HynitronEvent q[HYN_QUEUE];
     unsigned q_head, q_count;
     uint8_t gesture;            /* pending wake gesture, 0 = none */
+    bool swap_xy;               /* sensor axes relative to the panel */
     bool hyn92xx;               /* acked with D0 00 AB: hyn92xx driver */
     int down_x, down_y;
+    int64_t down_ms;
     int64_t last_tap_ms;
     int last_tap_x, last_tap_y;
 
@@ -204,6 +210,13 @@ static void hyn_push(HynitronTsState *s, uint8_t state, int x, int y)
 {
     HynitronEvent *tail;
 
+    /* Keep gesture detection in panel coordinates. Only the sample
+     * packets carry the raw electrode axes. */
+    if (s->swap_xy) {
+        int tmp = x;
+        x = y;
+        y = tmp;
+    }
     if (s->q_count) {
         tail = &s->q[(s->q_head + s->q_count - 1) % HYN_QUEUE];
         /* coalesce moves the guest has not fetched yet */
@@ -322,6 +335,14 @@ static void hyn_write(HynitronTsState *s)
             s->boot = d[0] == 0xAA;
         }
         break;
+    case HYN_CMD_MEM_CTRL:
+        /* hyn92xx soft_exit_bootloader (observed on o66). Waiting for
+         * the next D0 48 ESD poll instead drops touches for seconds after
+         * the panel lights up. E4 is a memory read, not a mode change. */
+        if (n && d[0] == 0xE8) {
+            s->boot = false;
+        }
+        break;
     case HYN_CMD_MEM_BANK:
         if (n) {
             s->mem_bank = d[0];
@@ -360,10 +381,10 @@ static uint32_t hyn_mem_word(HynitronTsState *s)
     return 0;
 }
 
-/* Xiaomi hyn92xx/cst92xx drivers accept double tap as 1 (shifted << 4 = 0x10) */
+/* The older host drivers use 1, native CST9217 double tap is 2. */
 static uint8_t hyn_gesture_code(HynitronTsState *s)
 {
-    if (s->gesture == HYN_GESTURE_DOUBLE_TAP) {
+    if (!s->native_gestures && s->gesture == HYN_GESTURE_DOUBLE_TAP) {
         return 1;
     }
     return s->gesture;
@@ -425,7 +446,7 @@ static uint8_t hyn_read_byte(HynitronTsState *s, unsigned off)
         w = info0;
         break;
     case HYN_INFO_0:
-        w = 0;
+        w = s->info_header;
         break;
     case HYN_INFO_IC:
         w = ic;
@@ -434,7 +455,7 @@ static uint8_t hyn_read_byte(HynitronTsState *s, unsigned off)
         w = s->fw_version;
         break;
     case HYN_INFO_SUM:
-        w = info0 + ic + s->fw_version;
+        w = info0 + s->info_header + ic + s->fw_version;
         break;
     case HYN_INFO_CHECKSUM:
         w = s->fw_checksum;
@@ -518,6 +539,10 @@ static void hyn_input_event(DeviceState *dev, QemuConsole *src,
 
         if (b->button == INPUT_BUTTON_LEFT) {
             s->btn = b->down;
+        } else if (b->down && b->button == INPUT_BUTTON_WHEEL_UP) {
+            qemu_irq_pulse(s->wheel[0]);
+        } else if (b->down && b->button == INPUT_BUTTON_WHEEL_DOWN) {
+            qemu_irq_pulse(s->wheel[1]);
         }
         break;
     }
@@ -529,12 +554,14 @@ static void hyn_input_event(DeviceState *dev, QemuConsole *src,
 /* gesture sleep: only a finished double tap or slide up wakes the host */
 static void hyn_gesture_sync(HynitronTsState *s, int x, int y)
 {
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
 
     if (s->btn == s->btn_reported) {
         return;
     }
     s->btn_reported = s->btn;
     if (s->btn) {
+        s->down_ms = now;
         s->down_x = x;
         s->down_y = y;
         return;
@@ -546,10 +573,24 @@ static void hyn_gesture_sync(HynitronTsState *s, int x, int y)
         s->gesture = HYN_GESTURE_SLIDE_UP;
     } else if (ABS(x - s->down_x) <= HYN_TAP_SLOP &&
                ABS(y - s->down_y) <= HYN_TAP_SLOP) {
-        /* In emulator, any tap on the sleeping screen triggers the wake gesture */
+        if (s->native_gestures) {
+            if (now - s->down_ms > HYN_DOUBLE_TAP_MS) {
+                s->last_tap_ms = INT64_MIN;
+                return;
+            }
+            if (s->last_tap_ms == INT64_MIN ||
+                now - s->last_tap_ms > HYN_DOUBLE_TAP_MS ||
+                ABS(x - s->last_tap_x) > HYN_TAP_SLOP ||
+                ABS(y - s->last_tap_y) > HYN_TAP_SLOP) {
+                s->last_tap_ms = now;
+                s->last_tap_x = x;
+                s->last_tap_y = y;
+                return;
+            }
+        }
         s->gesture = HYN_GESTURE_DOUBLE_TAP;
-        s->last_tap_ms = INT64_MIN;
     }
+    s->last_tap_ms = INT64_MIN;
     if (s->gesture) {
         trace_hynitron_ts_gesture(s->gesture);
         hyn_int_assert(s);
@@ -567,6 +608,11 @@ static void hyn_input_sync(DeviceState *dev)
         return;
     }
     if (s->deep) {
+        if (s->native_gestures) {
+            /* Only gesture sleep leaves the touch detector armed. */
+            s->btn_reported = s->btn;
+            return;
+        }
         /* The real controller leaves idle/deep sleep when the panel is
          * touched and asserts INT from the wake gesture, so a press must not
          * be dropped here: without it a sleeping guest can never be woken by
@@ -587,7 +633,7 @@ static void hyn_input_sync(DeviceState *dev)
          * touch points again, so the next tap reaches the UI instead of being
          * swallowed by a controller that never leaves sleep. */
         hyn_gesture_sync(s, x, y);
-        if (!s->btn && s->gesture == 0) {
+        if (!s->native_gestures && !s->btn && s->gesture == 0) {
             hyn_sleep(s, false, false);
             s->mode = HYN_MODE_NORMAL;
         }
@@ -662,17 +708,22 @@ static void hyn_init(Object *obj)
     HynitronTsState *s = HYNITRON_TS(obj);
 
     qdev_init_gpio_out_named(DEVICE(obj), &s->irq, "irq", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), s->wheel, "wheel", 2);
     qdev_init_gpio_in_named(DEVICE(obj), hyn_reset_gpio, "reset", 1);
     s->irq_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, hyn_irq_timer, s);
 }
 
 static const Property hyn_props[] = {
+    DEFINE_PROP_BOOL("swap-xy", HynitronTsState, swap_xy, false),
+    DEFINE_PROP_BOOL("native-gestures", HynitronTsState, native_gestures,
+                     false),
     DEFINE_PROP_BOOL("hyn92xx", HynitronTsState, hyn92xx, false),
     DEFINE_PROP_UINT32("part-no", HynitronTsState, part_no, 0x9217),
     DEFINE_PROP_UINT32("module-id", HynitronTsState, module_id, 0x03660014),
     DEFINE_PROP_UINT32("project-id", HynitronTsState, project_id, 0x0001),
     DEFINE_PROP_UINT32("fw-version", HynitronTsState, fw_version, 0x0100),
     DEFINE_PROP_UINT32("fw-checksum", HynitronTsState, fw_checksum, 0),
+    DEFINE_PROP_UINT32("info-header", HynitronTsState, info_header, 0),
     DEFINE_PROP_UINT32("tx-num", HynitronTsState, tx_num, 12),
     DEFINE_PROP_UINT32("rx-num", HynitronTsState, rx_num, 24),
     DEFINE_PROP_UINT32("width", HynitronTsState, width, 212),
