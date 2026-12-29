@@ -1260,6 +1260,7 @@ static const BesBoard bes_boards[] = {
             /* SPL06: ID, mode, raw samples and compensation registers
              * follow the same protocol as the DPS310. */
             { "dps310", 0, 0x77, -1 },
+            { TYPE_AW86225, 1, 0x58, -1 },
         },
         /* Supply the two NTCs (AP reads 0x59/0x5A) at 25 C. */
         .gpadc_mv = { [3] = 450, [4] = 450 },
@@ -1295,6 +1296,7 @@ static const BesBoard bes_boards[] = {
         .sensor_i2c = {
             { TYPE_AK09919C, 0, 0x0e, -1 },
             { "dps310", 0, 0x77, -1 },
+            { TYPE_AW86225, 1, 0x58, -1 },
         },
         .gpadc_mv = { [3] = 450, [4] = 450 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
@@ -1471,6 +1473,13 @@ static void bes_haptic_status(Object *obj, Visitor *v, const char *name,
     qobject_unref(out);
 }
 
+static void bes_register_haptic(BesMachineState *bms, I2CSlave *dev)
+{
+    bms->haptic = OBJECT(dev);
+    object_property_add(OBJECT(bms), "haptic-status", "any",
+                        bes_haptic_status, NULL, NULL, NULL);
+}
+
 static I2CSlave *bes_add_sensor(I2CBus *bus, const BesBoardI2C *chip)
 {
     I2CSlave *dev = i2c_slave_new(chip->type, chip->addr);
@@ -1598,10 +1607,7 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
     if (board->haptic.type) {
         const BesBoardI2C *h = &board->haptic;
 
-        bms->haptic = OBJECT(i2c_slave_create_simple(i2c_bus[h->bus],
-                                                    h->type, h->addr));
-        object_property_add(OBJECT(bms), "haptic-status", "any",
-                            bes_haptic_status, NULL, NULL, NULL);
+        bes_register_haptic(bms, bes_add_sensor(i2c_bus[h->bus], h));
     }
 
     if (board->light.type) {
@@ -1757,7 +1763,9 @@ void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus)
             continue;
         }
         dev = bes_add_sensor(bus, chip);
-        if (object_dynamic_cast(OBJECT(dev), TYPE_AK09919C)) {
+        if (object_dynamic_cast(OBJECT(dev), TYPE_AW86225)) {
+            bes_register_haptic(bms, dev);
+        } else if (object_dynamic_cast(OBJECT(dev), TYPE_AK09919C)) {
             bms->mag_input = OBJECT(dev);
         } else if (object_dynamic_cast(OBJECT(dev), TYPE_MSPC120)) {
             bms->baro_input = (BesAnalogInput) {
