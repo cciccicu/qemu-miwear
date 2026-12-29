@@ -209,6 +209,9 @@ struct NciNfccState {
 
     uint32_t hw_major;          /* identification byte of CORE_RESET_NTF */
     uint32_t fw_version;        /* 16 bit, in the manufacturer info */
+    bool strict_data_length;
+    bool sn220;
+    uint16_t txldo_ma;
     bool power_on_ntf;          /* announce power-on with CORE_RESET_NTF */
 
     bool in_reset;              /* VEN low */
@@ -310,9 +313,10 @@ static void nci_core_reset(NciNfccState *s, const uint8_t *pl, unsigned len)
      * NTF: reason (command), config status kept, NCI version,
      * manufacturer id, manufacturer specific info length + info
      */
-    const uint8_t ntf[] = { 0x02, 0x00, 0x20, 0x00, 0x05, 0x00, 0x00,
-                            s->hw_major, s->fw_version >> 8,
-                            s->fw_version & 0xFF };
+    const uint8_t ntf[] = {
+        0x02, 0x00, 0x20, s->sn220 ? 0x04 : 0x00, 0x05, 0x00, 0x00,
+        s->hw_major, s->fw_version >> 8, s->fw_version & 0xFF
+    };
 
     nci_rsp(s, NCI_GID_CORE, NCI_OID_CORE_RESET, rsp, 1);
     nci_ntf(s, NCI_GID_CORE, NCI_OID_CORE_RESET, ntf, sizeof(ntf));
@@ -452,6 +456,28 @@ static void nci_command(NciNfccState *s, const uint8_t *pkt, unsigned len)
     uint8_t status = NCI_STATUS_OK;
 
     trace_nci_nfcc_command(gid, oid, plen);
+    if (s->sn220 && gid == 0x0f && oid == 0x32) {
+        /*
+         * Local antenna diagnostics, with an adjustable DC load and
+         * no external RF field. Only the two observed measurement
+         * modes are implemented. No firmware programming or card I/O.
+         */
+        uint8_t rsp[11] = { NCI_STATUS_OK };
+        size_t count;
+
+        if (plen == 2 && pl[0] == 0x08 && pl[1] == 0x80) {
+            stw_le_p(rsp + 1, s->txldo_ma);
+            count = 3;
+        } else if (plen == 2 && pl[0] == 0x20 && pl[1] == 0xc8) {
+            /* Both receiver channels read zero in the absence of RF. */
+            count = sizeof(rsp);
+        } else {
+            rsp[0] = NCI_STATUS_REJECTED;
+            count = 1;
+        }
+        nci_rsp(s, gid, oid, rsp, count);
+        return;
+    }
     switch (gid << 8 | oid) {
     case NCI_GID_CORE << 8 | NCI_OID_CORE_RESET:
         nci_core_reset(s, pl, plen);
@@ -973,7 +999,15 @@ static int nci_event(I2CSlave *i2c, enum i2c_event event)
             } else if ((s->wbuf[0] >> 5) == NCI_MT_CMD) {
                 nci_command(s, s->wbuf, s->wlen);
             } else if ((s->wbuf[0] >> 5) == NCI_MT_DATA) {
-                nci_data(s, s->wbuf, s->wlen);
+                /*
+                 * A controller on the same bus may also receive
+                 * non-NCI transfers, e.g. boot ROM requests. Never
+                 * issue data credits for incomplete packets in the
+                 * one-packet-per-transfer framing mode.
+                 */
+                if (!s->strict_data_length || s->wlen == 3u + s->wbuf[2]) {
+                    nci_data(s, s->wbuf, s->wlen);
+                }
             }
         }
         s->wlen = 0;
@@ -1126,6 +1160,10 @@ static void nci_init(Object *obj)
 static const Property nci_props[] = {
     DEFINE_PROP_UINT32("hw-major", NciNfccState, hw_major, 0xD1),
     DEFINE_PROP_UINT32("fw-version", NciNfccState, fw_version, 0x1C00),
+    DEFINE_PROP_BOOL("sn220", NciNfccState, sn220, false),
+    DEFINE_PROP_UINT16("txldo-ma", NciNfccState, txldo_ma, 75),
+    DEFINE_PROP_BOOL("strict-data-length", NciNfccState, strict_data_length,
+                     false),
     DEFINE_PROP_BOOL("power-on-ntf", NciNfccState, power_on_ntf, false),
 };
 
