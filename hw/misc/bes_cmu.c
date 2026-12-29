@@ -46,6 +46,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/bes_cmu.h"
 #include "trace.h"
@@ -231,6 +232,17 @@ static uint64_t bes_cmu_read(void *opaque, hwaddr offset, unsigned size)
         v = 0;   /* self-clearing pulse */
     } else if ((p = cmu_find_pair(offset, &is_set))) {
         v = s->setclr_state[p->state_idx];
+        /*
+         * Give the peer a turn at the mailbox polling boundary. With
+         * round-robin TCG the 10 us clock stabilisation loop can fit
+         * in a single AP timeslice. Otherwise the AP may reassert
+         * H_CP reset before the CP restores its NVIC and reports busy.
+         * Keep the register value and all interrupts guest-driven.
+         */
+        if (s->cp_run && current_cpu &&
+            (p->state_idx == 7 || p->state_idx == 9)) {
+            cpu_exit(current_cpu);
+        }
         if (offset == CMU_OFF_ISIRQ_SET || offset == CMU_OFF_ISIRQ_CLR) {
             v = (v & ~ISIRQ_MANAGED) | cmu_isirq_value(s);
         }
