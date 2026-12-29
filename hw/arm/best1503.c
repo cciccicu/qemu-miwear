@@ -544,10 +544,14 @@ static void best1502_sens_init(MachineState *ms, DeviceState *ap,
     }
     for (int i = 0; i < 2; i++) {
         DeviceState *uart = qdev_new("pl011");
+        Chardev *chr = bes_gnss_uart(BES_MACHINE(ms), i);
         int rx = i ? 14 : 12;
 
-        if (serial_hd(3 + i)) {
-            qdev_prop_set_chr(uart, "chardev", serial_hd(3 + i));
+        if (!chr) {
+            chr = serial_hd(3 + i);
+        }
+        if (chr) {
+            qdev_prop_set_chr(uart, "chardev", chr);
         }
         qdev_connect_clock_in(uart, "clk", sysclk);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
@@ -1084,6 +1088,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
     cp = best15xx_cp_init(machine, armv7m, cmu, cp_vtor, sysclk, refclk);
 
     if (sens_image) {
+        bes_gnss_init(bms, gpio, &BES_PMU(pmu)->rtc_delta);
         best1502_sens_init(machine, armv7m, aoncmu, gpio, psc, is_1502x,
                            sysclk, refclk);
     }

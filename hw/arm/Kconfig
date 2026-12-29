@@ -1,5 +1,6 @@
 config BES_BOARD
     bool
+    select AG3335
     select GPIO_KEYS
     select PL022
     select DPS310

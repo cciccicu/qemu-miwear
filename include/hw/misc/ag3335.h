@@ -27,4 +27,9 @@ void ag3335_status(Ag3335 *g, QDict *d);
 /* Byte index restarts at zero on each chip select. Wire order is MSB first. */
 uint8_t ag3335_spi(Ag3335 *g, uint8_t in, uint32_t index);
 
+/* UART bytes are framed by CRLF, independently of DMA boundaries. */
+bool ag3335_pending(Ag3335 *g);
+size_t ag3335_read(Ag3335 *g, uint8_t *dst, size_t len);
+void ag3335_write(Ag3335 *g, const uint8_t *src, size_t len);
+
 #endif

@@ -85,6 +85,8 @@ typedef struct BesModemPins {
     unsigned pbint;             /* power-on request, SoC output */
 } BesModemPins;
 
+typedef struct BesGnss BesGnss;
+
 typedef struct BesBoard {
     const char *name;           /* profile=<name> */
     const char *desc;
@@ -123,6 +125,10 @@ typedef struct BesBoard {
         unsigned irq_gpio;
         uint8_t chip_id;        /* AP SPI0 BMI2 series product ID */
     } imu;
+    struct {
+        enum { BES_GNSS_NONE, BES_GNSS_UART } type;
+        unsigned bus, enable, reset_n;
+    } gnss;
     struct {
         const char *type;
         unsigned cs, clk, data, irq;
@@ -214,6 +220,7 @@ struct BesMachineState {
     bool battery_charging;
     BesBatteryLinks battery;
     Object *haptic;
+    BesGnss *gnss;
     Object *imu_input, *mag_input;
     BesAnalogInput baro_input, light_input;
 };
@@ -231,6 +238,12 @@ char *bes_machine_tee_image(MachineState *ms);
 /* the sensor hub image (sensor-image=, else a vela_sensor.bin next to the
  * -kernel firmware), NULL for none; g_free() it */
 char *bes_machine_sensor_image(MachineState *ms);
+
+void bes_gnss_init(BesMachineState *bms, DeviceState *gpio,
+                   const time_t *rtc_delta);
+Chardev *bes_gnss_uart(BesMachineState *bms, unsigned index);
+void bes_gnss_status(BesGnss *s, QDict *d);
+void bes_gnss_cleanup(BesGnss *s);
 
 DeviceState *bes_sensor_dma(BesMachineState *bms, DeviceState *sens,
                             DeviceState *gpio, uint32_t dma_base,

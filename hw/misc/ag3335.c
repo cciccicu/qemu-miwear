@@ -267,6 +267,38 @@ static void ag_submit(Ag3335 *g)
     }
 }
 
+bool ag3335_pending(Ag3335 *g)
+{
+    return g->pending != 0;
+}
+
+size_t ag3335_read(Ag3335 *g, uint8_t *dst, size_t len)
+{
+    size_t n = MIN(g->pending, len);
+
+    memcpy(dst, g->rx, n);
+    g->pending -= n;
+    g->rx_bytes += n;
+    memmove(g->rx, g->rx + n, g->pending);
+    return n;
+}
+
+void ag3335_write(Ag3335 *g, const uint8_t *src, size_t len)
+{
+    if (!g->enable || !g->reset_n || g->starting) {
+        return;
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (g->len < sizeof(g->tx)) {
+            g->tx[g->len++] = src[i];
+        }
+        if (src[i] == '\n') {
+            ag_submit(g);
+            g->len = 0;
+        }
+    }
+}
+
 /* SSI callbacks deliver a new command at frame zero of each CS interval. */
 uint8_t ag3335_spi(Ag3335 *g, uint8_t in, uint32_t i)
 {

@@ -563,6 +563,8 @@ static const BesBoard bes_boards[] = {
         .desc = "REDMI Watch 5",
         .chip = "best1502x",
         .product = "miwear.watch.o65",
+        /* SENS UART1, power then reset released after RX DMA setup. */
+        .gnss = { BES_GNSS_UART, 1, 59, 42 },
         .imu = { .type = TYPE_BMI270, .bus = 1, .irq_gpio = 27,
                  .chip_id = 0x26 },
         .sensor_i2c = { { TYPE_AK09919C, 3, 0x0e, -1 } },
@@ -1682,6 +1684,9 @@ static void bes_sensor_status(Object *obj, Visitor *v, const char *name,
 
     qdict_put_int(d, "virtual_ms", qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
     bes_imu_status(bms->imu_input, d);
+    if (bms->gnss) {
+        bes_gnss_status(bms->gnss, d);
+    }
     if (bms->mag_input) {
         ak09919c_status(bms->mag_input, d);
     }
@@ -2046,6 +2051,7 @@ static void bes_machine_finalize(Object *obj)
 {
     BesMachineState *bms = BES_MACHINE(obj);
 
+    bes_gnss_cleanup(bms->gnss);
     g_free(bms->profile);
     g_free(bms->flash_image);
     g_free(bms->nand_image);
