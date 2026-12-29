@@ -6,10 +6,16 @@
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 #include "qemu/module.h"
+#include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "qapi/error.h"
 #include "chardev/char.h"
 #include "hw/arm/bes_board.h"
+#include "hw/arm/wear_flash.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/ssi/pl022.h"
+#include "hw/ssi/ssi.h"
+#include "system/block-backend.h"
 #include "hw/core/irq.h"
 #include "hw/misc/ag3335.h"
 #include "system/reset.h"
@@ -24,10 +30,19 @@ struct BesGnssUart {
     QEMUTimer tx;
 };
 
+#define TYPE_BES_AG_SPI "bes.gnss-spi"
+OBJECT_DECLARE_SIMPLE_TYPE(BesGnssSpi, BES_AG_SPI)
+
+struct BesGnssSpi {
+    SSIPeripheral parent_obj;
+    Ag3335 *chip;
+    uint32_t index;
+};
+
 struct BesGnss {
     Ag3335 *chip;
     const time_t *rtc_delta;
-    qemu_irq enable, reset_n;
+    qemu_irq enable, reset_n, irq;
     Chardev *uart;
 };
 
@@ -87,7 +102,44 @@ static void uart_class_init(ObjectClass *oc, const void *data)
     cc->chr_accept_input = uart_accept;
 }
 
+static void spi_realize(SSIPeripheral *dev, Error **errp)
+{
+    if (!BES_AG_SPI(dev)->chip) {
+        error_setg(errp, "AG3335 requires a connected receiver");
+    }
+}
+
+static int spi_select(SSIPeripheral *dev, bool high)
+{
+    BES_AG_SPI(dev)->index = 0;
+    return 0;
+}
+
+static uint32_t spi_transfer(SSIPeripheral *dev, uint32_t tx)
+{
+    BesGnssSpi *s = BES_AG_SPI(dev);
+
+    return ag3335_spi(s->chip, tx, s->index++);
+}
+
+static void spi_class_init(ObjectClass *oc, const void *data)
+{
+    SSIPeripheralClass *sc = SSI_PERIPHERAL_CLASS(oc);
+
+    sc->realize = spi_realize;
+    sc->cs_polarity = SSI_CS_LOW;
+    sc->set_cs = spi_select;
+    sc->transfer = spi_transfer;
+    DEVICE_CLASS(oc)->user_creatable = false;
+}
+
 static const TypeInfo bes_gnss_types[] = {
+    {
+        .name = TYPE_BES_AG_SPI,
+        .parent = TYPE_SSI_PERIPHERAL,
+        .instance_size = sizeof(BesGnssSpi),
+        .class_init = spi_class_init,
+    },
     {
         .name = TYPE_BES_AG_UART,
         .parent = TYPE_CHARDEV,
@@ -112,7 +164,11 @@ static void bes_gnss_ready(void *opaque)
 {
     BesGnss *s = opaque;
 
-    uart_accept(s->uart);
+    if (s->uart) {
+        uart_accept(s->uart);
+    } else {
+        qemu_irq_pulse(s->irq);
+    }
 }
 
 static void bes_gnss_pin(void *opaque, int n, int level)
@@ -131,7 +187,9 @@ static void bes_gnss_reset(void *opaque)
     BesGnss *s = opaque;
 
     ag3335_reset(s->chip);
-    timer_del(&BES_AG_UART(s->uart)->tx);
+    if (s->uart) {
+        timer_del(&BES_AG_UART(s->uart)->tx);
+    }
 }
 
 void bes_gnss_init(BesMachineState *bms, DeviceState *gpio,
@@ -144,7 +202,10 @@ void bes_gnss_init(BesMachineState *bms, DeviceState *gpio,
     const BesBoard *board = bms->board;
     BesGnss *s;
 
-    if (!board->gnss.type) {
+    /* Standalone QEMU can omit the optional receiver image. Never
+     * substitute the version expected by the firmware in gps.conf. */
+    if (!board->gnss.type ||
+        (board->gnss.type == BES_GNSS_SPI && !blk_by_name("bes-gnss"))) {
         return;
     }
     s = bms->gnss = g_new0(BesGnss, 1);
@@ -154,10 +215,39 @@ void bes_gnss_init(BesMachineState *bms, DeviceState *gpio,
     s->reset_n = qemu_allocate_irq(bes_gnss_pin, s, 1);
     qdev_connect_gpio_out(gpio, board->gnss.enable, s->enable);
     qdev_connect_gpio_out(gpio, board->gnss.reset_n, s->reset_n);
-    s->uart = qemu_chardev_new(NULL, TYPE_BES_AG_UART, NULL, NULL,
-                               &error_fatal);
-    BES_AG_UART(s->uart)->chip = s->chip;
+    if (board->gnss.type == BES_GNSS_UART) {
+        s->uart = qemu_chardev_new(NULL, TYPE_BES_AG_UART, NULL, NULL,
+                                   &error_fatal);
+        BES_AG_UART(s->uart)->chip = s->chip;
+    } else {
+        size_t size;
+        g_autofree char *rom = wear_flash("bes-gnss", &size);
+
+        if (!ag3335_identify(s->chip, rom, size)) {
+            error_report("bes-gnss: expected one AG3335M version");
+            exit(1);
+        }
+        s->irq = qdev_get_gpio_in(gpio, board->gnss.irq);
+    }
     qemu_register_reset(bes_gnss_reset, s);
+}
+
+void bes_gnss_spi(BesMachineState *bms, unsigned index, DeviceState *gpio,
+                  DeviceState *controller)
+{
+    const BesBoard *board = bms->board;
+    DeviceState *dev;
+
+    if (!bms->gnss || board->gnss.type != BES_GNSS_SPI ||
+        board->gnss.bus != index) {
+        return;
+    }
+    dev = qdev_new(TYPE_BES_AG_SPI);
+    BES_AG_SPI(dev)->chip = bms->gnss->chip;
+    qdev_prop_set_uint8(dev, "cs", 1);
+    ssi_realize_and_unref(dev, PL022(controller)->ssi, &error_fatal);
+    qdev_connect_gpio_out(gpio, board->gnss.cs,
+                          qdev_get_gpio_in_named(dev, SSI_GPIO_CS, 0));
 }
 
 Chardev *bes_gnss_uart(BesMachineState *bms, unsigned index)

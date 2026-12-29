@@ -40,6 +40,7 @@ DeviceState *bes_sensor_dma(BesMachineState *bms, DeviceState *sens,
         }
         qdev_connect_gpio_out_named(dma, "tx-done", req + 1,
             qdev_get_gpio_in_named(spi, "tx-done", 0));
+        bes_gnss_spi(bms, i, gpio, spi);
         if (board->imu.type && board->imu.bus == i) {
             DeviceState *imu = qdev_new(board->imu.type);
 

@@ -126,8 +126,8 @@ typedef struct BesBoard {
         uint8_t chip_id;        /* AP SPI0 BMI2 series product ID */
     } imu;
     struct {
-        enum { BES_GNSS_NONE, BES_GNSS_UART } type;
-        unsigned bus, enable, reset_n;
+        enum { BES_GNSS_NONE, BES_GNSS_UART, BES_GNSS_SPI } type;
+        unsigned bus, enable, reset_n, cs, irq;
     } gnss;
     struct {
         const char *type;
@@ -241,6 +241,8 @@ char *bes_machine_sensor_image(MachineState *ms);
 
 void bes_gnss_init(BesMachineState *bms, DeviceState *gpio,
                    const time_t *rtc_delta);
+void bes_gnss_spi(BesMachineState *bms, unsigned index, DeviceState *gpio,
+                  DeviceState *controller);
 Chardev *bes_gnss_uart(BesMachineState *bms, unsigned index);
 void bes_gnss_status(BesGnss *s, QDict *d);
 void bes_gnss_cleanup(BesGnss *s);
