@@ -149,7 +149,7 @@ typedef struct XRingSensor {
     XRingIMU imu;
     struct XRingGNSS *gnss;
     struct XRingMag *mag;
-    struct XRingBaro *baro;
+    Object *baro;
     QEMUTimer sample;
     MemoryRegion view, sram, bus, map, aon;
 } XRingSensor;
