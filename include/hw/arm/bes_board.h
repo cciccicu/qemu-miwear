@@ -220,7 +220,8 @@ char *bes_machine_tee_image(MachineState *ms);
 char *bes_machine_sensor_image(MachineState *ms);
 
 /* Touch and NFC signals can terminate on either the SoC or the PMU. */
-void bes_board_panel_devices(const BesBoard *board, I2CBus **i2c_bus,
+void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus);
+void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                            DeviceState *gpio, DeviceState *lcdc, int gpio_count,
                            DeviceState *pmu, int pmu_base);
 

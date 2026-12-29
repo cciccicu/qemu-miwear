@@ -7,7 +7,6 @@
 
 /* Chip coordinates, not the screen orientation. Changes affect the next
  * conversion; no input synthesizes a measurement-ready event. */
-void bes_motion_init(MachineState *machine, Object *imu);
 void bes_imu_motion(Object *obj, const int32_t *mg, const int32_t *mdps);
 void ak09919c_field(Object *obj, const int32_t nt[3]);
 void dps310_environment(Object *obj, int32_t pa, int32_t centi_c);

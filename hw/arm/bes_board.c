@@ -1296,10 +1296,12 @@ static void connect_panel_signal(DeviceState *gpio, int gpio_count,
     }
 }
 
-void bes_board_panel_devices(const BesBoard *board, I2CBus **i2c_bus,
+void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
                            DeviceState *gpio, DeviceState *lcdc, int gpio_count,
                            DeviceState *pmu, int pmu_base)
 {
+    const BesBoard *board = bms->board;
+
     if (board->touch.type) {
         I2CSlave *tp = i2c_slave_new(board->touch.type,
                                      board->touch.addr);
@@ -1378,8 +1380,12 @@ void bes_board_panel_devices(const BesBoard *board, I2CBus **i2c_bus,
     }
 
     if (board->light.type) {
-        i2c_slave_create_simple(i2c_bus[board->light.bus],
-                                board->light.type, board->light.addr);
+        I2CSlave *light = i2c_slave_create_simple(i2c_bus[board->light.bus],
+                                                  board->light.type,
+                                                  board->light.addr);
+        if (object_dynamic_cast(OBJECT(light), "hx322x")) {
+            bms->light_input = OBJECT(light);
+        }
     }
 
     /* 板上的 NFC 控制器：数据就绪脚入、VEN 脚出 */
@@ -1500,6 +1506,26 @@ static uint32_t bes_battery_vbat_pin_uv(const BesBoardBattery *b,
     return best * 1000 + 250;
 }
 
+void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus)
+{
+    const BesBoard *board = bms->board;
+
+    for (size_t i = 0; i < ARRAY_SIZE(board->sensor_i2c); i++) {
+        const BesBoardI2C *chip = &board->sensor_i2c[i];
+        I2CSlave *dev;
+
+        if (!chip->type || chip->bus != index) {
+            continue;
+        }
+        dev = i2c_slave_create_simple(bus, chip->type, chip->addr);
+        if (object_dynamic_cast(OBJECT(dev), TYPE_AK09919C)) {
+            bms->mag_input = OBJECT(dev);
+        } else if (object_dynamic_cast(OBJECT(dev), "dps310")) {
+            bms->baro_input = OBJECT(dev);
+        }
+    }
+}
+
 static void bes_sensor_status(Object *obj, Visitor *v, const char *name,
                                    void *opaque, Error **errp)
 {
@@ -1576,7 +1602,7 @@ static void bes_sensor_set(Object *obj, Visitor *v, const char *name,
     }
 }
 
-void bes_motion_init(MachineState *machine, Object *imu)
+static void bes_sensor_init(BesMachineState *bms)
 {
     static SensorInput inputs[] = {
         { "acceleration-mg", 0, 3 },
@@ -1587,9 +1613,9 @@ void bes_motion_init(MachineState *machine, Object *imu)
         { "light-adc", 11, 2 },
     };
 
-    BesMachineState *bms = BES_MACHINE(machine);
-
-    bms->imu_input = imu;
+    if (!bms->imu_input) {
+        return;
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(inputs); i++) {
         unsigned start = inputs[i].first;
         if ((start == 6 && !bms->mag_input) ||
@@ -1598,10 +1624,10 @@ void bes_motion_init(MachineState *machine, Object *imu)
             (start == 11 && !bms->light_input)) {
             continue;
         }
-        object_property_add(OBJECT(machine), inputs[i].name, "int32List",
+        object_property_add(OBJECT(bms), inputs[i].name, "int32List",
                             NULL, bes_sensor_set, NULL, &inputs[i]);
     }
-    object_property_add(OBJECT(machine), "sensor-status", "any",
+    object_property_add(OBJECT(bms), "sensor-status", "any",
                         bes_sensor_status, NULL, NULL, NULL);
 }
 
@@ -1741,6 +1767,7 @@ static void bes_machine_init(MachineState *ms)
     bms->soc = soc;
     bms->board = board;
     soc->init(ms, img, board);
+    bes_sensor_init(bms);
     mirage_profile_start();
 }
 

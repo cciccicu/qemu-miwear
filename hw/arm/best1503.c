@@ -30,7 +30,6 @@
 #include "hw/i2c/i2c.h"
 #include "hw/ssi/pl022.h"
 #include "hw/ssi/ssi.h"
-#include "hw/sensor/bes-input.h"
 #include "hw/misc/unimp.h"
 #include "hw/misc/bes_image.h"
 #include "hw/misc/bes_aoncmu.h"
@@ -857,7 +856,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
                                qdev_get_gpio_in(armv7m, BEST1502P_DSI_IRQ));
         }
 
-        bes_board_panel_devices(board, i2c_bus, gpio, lcdc, BES_GPIO_PINS,
+        bes_board_panel_devices(bms, i2c_bus, gpio, lcdc, BES_GPIO_PINS,
                                 NULL, 0);
         if (board->imu.type) {
             DeviceState *spi = qdev_new(TYPE_PL022);
@@ -875,7 +874,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
                                   qdev_get_gpio_in_named(imu, SSI_GPIO_CS, 0));
             qdev_connect_gpio_out(imu, 0,
                                   qdev_get_gpio_in(gpio, board->imu.irq_gpio));
-            bes_motion_init(machine, OBJECT(imu));
+            bms->imu_input = OBJECT(imu);
         }
         if (board->charger.type) {
             charger = DEVICE(i2c_slave_create_simple(i2c_bus[board->charger.bus],

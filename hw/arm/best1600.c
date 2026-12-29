@@ -28,7 +28,6 @@
 #include "hw/misc/bes_i2c.h"
 #include "hw/ssi/pl022.h"
 #include "hw/ssi/ssi.h"
-#include "hw/sensor/bes-input.h"
 #include "hw/i2c/i2c.h"
 #include "hw/misc/bes_gpio.h"
 #include "hw/misc/bes_cmu.h"
@@ -270,7 +269,7 @@ static void sens_motion(MachineState *ms, const BesBoard *board,
                 qdev_get_gpio_in_named(imu, SSI_GPIO_CS, 0));
             qdev_connect_gpio_out(imu, 0,
                                   qdev_get_gpio_in(gpio, board->imu.irq_gpio));
-            bes_motion_init(ms, OBJECT(imu));
+            BES_MACHINE(ms)->imu_input = OBJECT(imu);
         }
     }
 }
@@ -427,7 +426,7 @@ static void best1600_init(MachineState *ms, BesImage *img, const BesBoard *board
                                sens_irq[i]);
     }
     bes_m55_keys(board, gpio, ispi, 82, 142);
-    bes_board_panel_devices(board, i2c, gpio, lcdc, 80, ispi, 82);
+    bes_board_panel_devices(BES_MACHINE(ms), i2c, gpio, lcdc, 80, ispi, 82);
     if (board->imu.type) {
         sens_motion(ms, board, bus, gpio);
     }

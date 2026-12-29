@@ -32,7 +32,6 @@
 #include "qapi/error.h"
 #include "qapi/qapi-builtin-visit.h"
 #include "qapi/visitor.h"
-#include "hw/sensor/bes-input.h"
 #include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "qemu/units.h"
@@ -816,16 +815,8 @@ static void best1700_bth_init(MachineState *machine, MemoryRegion *sysmem,
             best1700_map(SYS_BUS_DEVICE(i2c), 0, bases[i]);
             sysbus_connect_irq(SYS_BUS_DEVICE(i2c), 0,
                                qdev_get_gpio_in(bth, 39 + i));
-            for (size_t j = 0; j < ARRAY_SIZE(board->sensor_i2c); j++) {
-                const BesBoardI2C *peripheral = &board->sensor_i2c[j];
-
-                if (peripheral->type && peripheral->bus == i) {
-                    I2CBus *bus = I2C_BUS(qdev_get_child_bus(i2c, "i2c"));
-
-                    i2c_slave_create_simple(bus, peripheral->type,
-                                            peripheral->addr);
-                }
-            }
+            bes_board_sensor_i2c(BES_MACHINE(machine), i,
+                                 I2C_BUS(qdev_get_child_bus(i2c, "i2c")));
         }
     }
 
@@ -1247,6 +1238,7 @@ static void best1700_init(MachineState *machine, BesImage *img,
         SSIBus *bus = bth_spi[board->imu.bus];
         DeviceState *imu = ssi_create_peripheral(bus, board->imu.type);
 
+        bms->imu_input = OBJECT(imu);
         qdev_connect_gpio_out(gpio, board->imu.cs_gpio,
                               qdev_get_gpio_in_named(imu, SSI_GPIO_CS, 0));
         qdev_connect_gpio_out(imu, 0,
@@ -1256,7 +1248,7 @@ static void best1700_init(MachineState *machine, BesImage *img,
     /* 板上的触摸控制器：报点坐标系 = 面板尺寸，中断脚接 GPIO */
     DeviceState *lcdc = board->panel_width ? qdev_new(TYPE_BES_LCDC) : NULL;
 
-    bes_board_panel_devices(board, ap_i2c_bus, gpio, lcdc,
+    bes_board_panel_devices(bms, ap_i2c_bus, gpio, lcdc,
                            BEST1700_PMU_GPIO_FIRST, NULL, 0);
 
     /* ---- 显示：LCDC + DSI0（见宏注释），面板尺寸来自板级 profile ---- */
@@ -1472,13 +1464,6 @@ static void best1700_init(MachineState *machine, BesImage *img,
             links.plug = qdev_get_gpio_in(gpio, pin);
         }
         bes_machine_attach_battery(machine, &links);
-    }
-    if (g_bth && board->imu.type) {
-        bms->mag_input = object_resolve_type_unambiguous("ak09919c", &error_fatal);
-        bms->baro_input = object_resolve_type_unambiguous("dps310", &error_fatal);
-        bms->light_input = object_resolve_type_unambiguous("hx322x", &error_fatal);
-        bes_motion_init(machine, object_resolve_type_unambiguous("bmi270",
-                                                                 &error_fatal));
     }
 
     /*
