@@ -46,8 +46,8 @@
 #define NUTTX_ENOENT    2
 #define RPMSGFS_STAT    20
 #define FS_HEADER_SIZE  16
-#define FS_STAT_PATH    (FS_HEADER_SIZE + 88)
-#define FS_STAT_SIZE    (FS_STAT_PATH + 4)
+#define FS_STAT_SIZE    (FS_HEADER_SIZE + 88 + 4)
+#define FS_STAT_WIDE    (FS_HEADER_SIZE + 96 + 4)
 
 typedef struct BesAudioLink {
     MemoryRegion io;
@@ -84,13 +84,16 @@ static bool audio_ns(BesAudioLink *s, const char *name, uint32_t addr,
  * the empty mount root, then return -ENOENT for absent files. No paths
  * are forwarded to the host. The request cookie is an opaque byte string.
  *
- * fs/rpmsgfs/rpmsgfs.h: packed 16-byte header, 88-byte stat_priv_s
- * (mode at +4), then a union of fd and the variable-length pathname.
+ * fs/rpmsgfs/rpmsgfs.h: packed 16-byte header, 88 or 96 bytes
+ * of stat data (mode at +4), then a union of fd and pathname. The
+ * client reserves sizeof(fd) in addition to the NUL-terminated path.
+ * N62W sends 123 bytes for this STAT and N62 sends 115.
  */
 static void audio_fs(BesAudioLink *s, uint32_t addr,
                      const uint8_t *p, uint16_t len)
 {
-    uint8_t reply[FS_STAT_SIZE] = { 0 };
+    uint8_t reply[FS_STAT_WIDE] = { 0 };
+    int fixed = len - (int)sizeof("/proc/");
     uint32_t command;
 
     if (len < FS_HEADER_SIZE) {
@@ -103,12 +106,13 @@ static void audio_fs(BesAudioLink *s, uint32_t addr,
         return;
     }
     memcpy(reply, p, FS_HEADER_SIZE);
-    if (command == RPMSGFS_STAT && len >= FS_STAT_PATH + sizeof("/proc/") &&
-        !memcmp(p + FS_STAT_PATH, "/proc/", sizeof("/proc/"))) {
+    if (command == RPMSGFS_STAT &&
+        (fixed == FS_STAT_SIZE || fixed == FS_STAT_WIDE) &&
+        !memcmp(p + fixed - 4, "/proc/", sizeof("/proc/"))) {
         stl_le_p(reply + 4, 0);
         stl_le_p(reply + FS_HEADER_SIZE + 4, 0040555); /* S_IFDIR | r-x */
         stw_le_p(reply + FS_HEADER_SIZE + 14, 1); /* nlink */
-        audio_send(s, addr, addr, reply, sizeof(reply));
+        audio_send(s, addr, addr, reply, fixed);
     } else {
         stl_le_p(reply + 4, -NUTTX_ENOENT);
         if (audio_send(s, addr, addr, reply, FS_HEADER_SIZE)) {

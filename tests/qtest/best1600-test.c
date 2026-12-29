@@ -155,7 +155,7 @@ static void test_audio_fs(void)
     qtest_writel(s, KICK, 1 << 4);
     g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 2);
     /* The mount checks /proc/ by STAT before opening any file. */
-    stw_le_p(msg + 12, sizeof(msg) - 16);
+    stw_le_p(msg + 12, 115);
     stl_le_p(msg + 16, 20);
     memcpy(msg + 120, "/proc/", 7);
     qtest_memwrite(s, TX_BUF, msg, sizeof(msg));
@@ -175,12 +175,23 @@ static void test_audio_fs(void)
     g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 4);
     g_assert_cmpint((int32_t)qtest_readl(s, RX_BUF + 20), ==, -2);
 
-    send_ns(s, 8, name, 1);
+    /* The second packed stat layout has a longer metadata area. */
+    stw_le_p(msg + 12, 123);
+    memcpy(msg + 128, "/proc/", 7);
     qtest_writew(s, RX + AVAIL + 2, 5);
     qtest_memwrite(s, TX_BUF, msg, sizeof(msg));
-    qtest_writew(s, TX + AVAIL + 2, 9);
+    qtest_writew(s, TX + AVAIL + 2, 8);
     qtest_writel(s, KICK, 1 << 4);
-    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 4);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 5);
+    g_assert_cmpuint(qtest_readw(s, RX_BUF + 12), ==, 116);
+    g_assert_cmpuint(qtest_readl(s, RX_BUF + 20), ==, 0);
+
+    send_ns(s, 9, name, 1);
+    qtest_writew(s, RX + AVAIL + 2, 6);
+    qtest_memwrite(s, TX_BUF, msg, sizeof(msg));
+    qtest_writew(s, TX + AVAIL + 2, 10);
+    qtest_writel(s, KICK, 1 << 4);
+    g_assert_cmpuint(qtest_readw(s, RX + USED + 2), ==, 5);
     qtest_quit(s);
 }
 
