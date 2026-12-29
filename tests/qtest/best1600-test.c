@@ -4,6 +4,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
+#include "qemu/host-utils.h"
 #include "qobject/qdict.h"
 #include "libqtest.h"
 
@@ -30,7 +31,7 @@ static void make_image(const char *path, uint32_t offset)
                                       NULL));
 }
 
-static QTestState *init_board(void)
+static QTestState *init_board(const char *extra)
 {
     g_autofree char *dir = g_dir_make_tmp("best1600-XXXXXX", NULL);
     g_autofree char *ap = NULL, *tee = NULL, *bth = NULL;
@@ -46,8 +47,8 @@ static QTestState *init_board(void)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(ftruncate(fd, 4 * 1024 * 1024), ==, 0);
     close(fd);
-    s = qtest_initf("-M miwear,profile=n62,sensor-nor='%s' -kernel '%s'",
-                    bth, ap);
+    s = qtest_initf("-M miwear,profile=n62,sensor-nor='%s' -kernel '%s' %s",
+                    bth, ap, extra);
     unlink(bth);
     unlink(tee);
     unlink(ap);
@@ -99,7 +100,7 @@ static void send_ns(QTestState *s, uint16_t idx, const char *name,
 static void test_media_client(void)
 {
     const char *name = "sk:md:audio:2";
-    QTestState *s = init_board();
+    QTestState *s = init_board("");
     uint8_t reply[NS_LEN];
 
     qtest_writel(s, TABLE, 1);
@@ -142,7 +143,7 @@ static void test_media_client(void)
 
 static void test_bt_observation(void)
 {
-    QTestState *s = init_board();
+    QTestState *s = init_board("");
     QDict *reply = qtest_qmp(s, "{'execute':'qom-get','arguments':"
                             "{'path':'/machine/btss',"
                             "'property':'pending-just-works-peer'}}");
@@ -157,10 +158,122 @@ static void test_bt_observation(void)
     qtest_quit(s);
 }
 
+/*
+ * PMU data bank 2 starts at board GPIO 98. The receiver's reset line
+ * follows its supply. Neither signal is routed through the AP GPIO.
+ */
+static void check_receiver(QTestState *s, bool powered, int starts, int samples)
+{
+    QDict *reply = qtest_qmp(s, "{'execute':'qom-get','arguments':"
+                             "{'path':'/machine','property':'sensor-status'}}");
+    QDict *status = qdict_get_qdict(reply, "return");
+
+    g_assert_cmpint(qdict_get_bool(status, "gnss_powered"), ==, powered);
+    g_assert_cmpint(qdict_get_int(status, "gnss_starts"), ==, starts);
+    g_assert_cmpint(qdict_get_int(status, "gnss_samples"), ==, samples);
+    qobject_unref(reply);
+}
+
+#define SENS_SSP0 0x58009000
+#define AP_GPIO0  0x40081000
+#define GNSS_CS   (1u << 13)
+
+static uint8_t gnss_byte(QTestState *s, uint8_t v)
+{
+    qtest_writel(s, SENS_SSP0 + 8, revbit8(v));
+    return revbit8(qtest_readl(s, SENS_SSP0 + 8));
+}
+
+/*
+ * Acquire, set the RX FIFO address and transfer size, then drain it.
+ * Each opcode starts a new transaction on active-low GPIO 13.
+ */
+static void gnss_read(QTestState *s, char *buf, size_t len)
+{
+    uint8_t setup[8];
+
+    stl_le_p(setup, 0x2000);
+    stl_le_p(setup + 4, len - 1);
+    qtest_writel(s, AP_GPIO0 + 0xc, GNSS_CS);
+    gnss_byte(s, 0x04);
+    qtest_writel(s, AP_GPIO0, GNSS_CS);
+    qtest_writel(s, AP_GPIO0 + 0xc, GNSS_CS);
+    gnss_byte(s, 0x0a);
+    for (size_t i = 0; i < sizeof(setup); i++) {
+        gnss_byte(s, setup[i]);
+    }
+    qtest_writel(s, AP_GPIO0, GNSS_CS);
+    qtest_writel(s, AP_GPIO0 + 0xc, GNSS_CS);
+    gnss_byte(s, 0x81);
+    for (size_t i = 0; i < len; i++) {
+        buf[i] = gnss_byte(s, 0);
+    }
+    buf[len] = 0;
+    qtest_writel(s, AP_GPIO0, GNSS_CS);
+}
+
+static void test_gnss_power(void)
+{
+    const uint32_t data = 0x5000a008;
+    const uint32_t bank = 0x33 << 18;
+    static const char image[512] = "AG3335M_Vtest01,D,N";
+    g_autofree char *flash = NULL;
+    g_autofree char *drive = NULL;
+    int fd = g_file_open_tmp("best1600-gnss-XXXXXX", &flash, NULL);
+    QTestState *s;
+    QDict *reply;
+    char buf[100];
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, image, sizeof(image)), ==, sizeof(image));
+    close(fd);
+    drive = g_strdup_printf("-drive if=none,id=bes-gnss,format=raw,"
+                            "readonly=on,file='%s'", flash);
+    s = init_board(drive);
+    unlink(flash);
+
+    qtest_writel(s, AP_GPIO0, GNSS_CS);
+    qtest_writel(s, AP_GPIO0 + 4, GNSS_CS);
+    qtest_writel(s, SENS_SSP0, 7 << 16);
+    qtest_writel(s, SENS_SSP0 + 4, 0x82);
+    reply = qtest_qmp(s, "{'execute':'qom-set','arguments':"
+        "{'path':'/machine','property':'gnss-fix',"
+        "'value':[-33868820,151209300,-9,680,2816]}}");
+    g_assert_true(qdict_haskey(reply, "return"));
+    qobject_unref(reply);
+
+    check_receiver(s, false, 0, 0);
+    qtest_writel(s, data - 4, 0);  /* PMU */
+    qtest_writel(s, data, 0xa010 << 2); /* page 1 */
+    qtest_writel(s, data, bank | (2 << 2)); /* adjacent pin */
+    check_receiver(s, false, 0, 0);
+    qtest_writel(s, data, bank | (1 << 2));
+    check_receiver(s, true, 0, 0);
+    qtest_clock_step(s, 700000000);
+    check_receiver(s, true, 1, 0);
+    gnss_read(s, buf, strlen("$PAIR011,1*00\r\n"));
+    g_assert_true(g_str_has_prefix(buf, "$PAIR011,1*"));
+    qtest_clock_step(s, 1000000000);
+    check_receiver(s, true, 1, 1);
+    gnss_read(s, buf, sizeof(buf) - 1);
+    g_assert_true(g_str_has_prefix(buf, "$GNGGA,"));
+    g_assert_nonnull(strstr(buf, ",S,15112."));
+    g_assert_nonnull(strstr(buf, ",E,1,08,0.9,-0.9,M"));
+
+    qtest_writel(s, data, bank);
+    qtest_clock_step(s, 1000000000);
+    check_receiver(s, false, 1, 1);
+    qtest_writel(s, data, bank | (1 << 2));
+    qtest_clock_step(s, 700000000);
+    check_receiver(s, true, 2, 1);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best1600/gnss/power", test_gnss_power);
         qtest_add_func("/best1600/audio/media-client", test_media_client);
         qtest_add_func("/best1600/bt/observation", test_bt_observation);
     }
