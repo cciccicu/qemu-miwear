@@ -47,6 +47,9 @@
 #include "system/reset.h"
 #include "target/arm/cpu-qom.h"
 
+#define SENS_GH3020 { .type = "gh3020", .bus = 1, \
+                      .cs_gpio = 21, .irq_gpio = 14 }
+
 /*
  * The soft gauges' VBAT -> charge tables, VBAT in uV by percent, copied
  * from each firmware (the table its gauge picks at room temperature for
@@ -834,6 +837,7 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .optical = SENS_GH3020,
         .sensor_i2c = {
             { TYPE_AK09919C, 4, 0x0e, -1 },
             { "icp10125", 1, 0x63, -1 },
@@ -859,6 +863,7 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .optical = SENS_GH3020,
         .sensor_i2c = {
             { TYPE_AK09919C, 4, 0x0e, -1 },
             { "icp10125", 1, 0x63, -1 },
@@ -884,6 +889,7 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .optical = SENS_GH3020,
         .sensor_i2c = {
             { TYPE_AK09919C, 4, 0x0e, -1 },
             { "icp10125", 1, 0x63, -1 },
@@ -909,6 +915,7 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .optical = SENS_GH3020,
         .sensor_i2c = {
             { TYPE_AK09919C, 4, 0x0e, -1 },
             { "icp10125", 1, 0x63, -1 },
@@ -934,6 +941,7 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .optical = SENS_GH3020,
         .sensor_i2c = {
             { TYPE_AK09919C, 4, 0x0e, -1 },
             { "icp10125", 1, 0x63, -1 },
@@ -959,6 +967,7 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .optical = SENS_GH3020,
         .sensor_i2c = {
             { TYPE_AK09919C, 4, 0x0e, -1 },
             /* MSPC500. SENS 0x611e1a accepts 0x0e or 0x11. */
@@ -991,6 +1000,7 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .optical = SENS_GH3020,
         .sensor_i2c = {
             { TYPE_AK09919C, 1, 0x0e, -1 },
             { TYPE_MSPC120, 1, 0x64, -1 },
@@ -1020,6 +1030,7 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .optical = SENS_GH3020,
         .sensor_i2c = {
             { TYPE_AK09919C, 1, 0x0e, -1 },
             { TYPE_MSPC120, 1, 0x64, -1 },
@@ -1049,6 +1060,7 @@ static const BesBoard bes_boards[] = {
         .light = { "ltr308", 1, 0x53, -1 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .optical = SENS_GH3020,
         .sensor_i2c = {
             { TYPE_AK09919C, 1, 0x0e, -1 },
             { TYPE_MSPC120, 1, 0x64, -1 },
@@ -1079,6 +1091,7 @@ static const BesBoard bes_boards[] = {
         .light = { "hx322x", 1, 0x2b, -1, .part_no = 0x73 },
         .gauge = { TYPE_CW2215, 0, 0x64, -1 },
         .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
+        .optical = SENS_GH3020,
         .sensor_i2c = {
             { TYPE_AK09919C, 1, 0x0e, -1 },
             { TYPE_MSPC120, 1, 0x64, -1 },

@@ -85,6 +85,14 @@ typedef struct BesModemPins {
     unsigned pbint;             /* power-on request, SoC output */
 } BesModemPins;
 
+typedef struct BesBoardSpi {
+    const char *type;
+    unsigned bus;           /* SPI0, SPILCD, SPI1 */
+    unsigned cs_gpio;       /* 0 uses the controller CS0 line */
+    unsigned irq_gpio;
+    uint8_t chip_id;        /* AP SPI0 BMI2 series product ID */
+} BesBoardSpi;
+
 typedef struct BesGnss BesGnss;
 
 typedef struct BesBoard {
@@ -118,13 +126,8 @@ typedef struct BesBoard {
     BesBoardI2C nfc;
     BesBoardI2C gauge;          /* battery fuel gauge */
     BesBoardI2C charger;        /* battery charger */
-    struct {
-        const char *type;
-        unsigned bus;           /* SPI0, SPILCD, SPI1 */
-        unsigned cs_gpio;       /* 0 uses the controller CS0 line */
-        unsigned irq_gpio;
-        uint8_t chip_id;        /* AP SPI0 BMI2 series product ID */
-    } imu;
+    BesBoardSpi imu;
+    BesBoardSpi optical;
     struct {
         enum { BES_GNSS_NONE, BES_GNSS_UART, BES_GNSS_SPI } type;
         unsigned bus, enable, reset_n, cs, irq;

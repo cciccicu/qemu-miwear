@@ -6,6 +6,7 @@
 #include "qemu/bswap.h"
 #include "qemu/host-utils.h"
 #include "qobject/qdict.h"
+#include "qobject/qlist.h"
 #include "libqtest.h"
 
 /* Minimal V4 memory layout. No firmware or guest instructions are needed. */
@@ -328,10 +329,121 @@ static void test_gnss_power(void)
     qtest_quit(s);
 }
 
+#define SENS_SPILCD 0x5800a000
+#define OPTICAL_CS (1u << 21)
+
+static uint8_t optical_byte(QTestState *s, uint8_t value)
+{
+    qtest_writel(s, SENS_SPILCD + 8, value);
+    return qtest_readl(s, SENS_SPILCD + 8);
+}
+
+static void optical_address(QTestState *s, uint16_t addr)
+{
+    qtest_writel(s, AP_GPIO0 + 0xc, OPTICAL_CS);
+    optical_byte(s, 0xf0);
+    optical_byte(s, addr >> 8);
+    optical_byte(s, addr);
+}
+
+static void optical_write(QTestState *s, uint16_t addr, uint16_t value)
+{
+    optical_address(s, addr);
+    optical_byte(s, 0);
+    optical_byte(s, 2);
+    optical_byte(s, value >> 8);
+    optical_byte(s, value);
+    qtest_writel(s, AP_GPIO0, OPTICAL_CS);
+}
+
+static uint32_t optical_read(QTestState *s, uint16_t addr, unsigned count)
+{
+    uint32_t value = 0;
+
+    optical_address(s, addr);
+    qtest_writel(s, AP_GPIO0, OPTICAL_CS);
+    qtest_writel(s, AP_GPIO0 + 0xc, OPTICAL_CS);
+    optical_byte(s, 0xf1);
+    for (unsigned i = 0; i < count; i++) {
+        value = (value << 8) | optical_byte(s, 0);
+    }
+    qtest_writel(s, AP_GPIO0, OPTICAL_CS);
+    return value;
+}
+
+static void optical_enqueue(QTestState *s, unsigned count, int64_t first,
+                            bool ok)
+{
+    QList *values = qlist_new();
+    QDict *reply;
+
+    for (unsigned i = 0; i < count; i++) {
+        qlist_append_int(values, first + i);
+    }
+    reply = qtest_qmp(s, "{'execute':'qom-set','arguments':"
+                      "{'path':'/machine/optical',"
+                      "'property':'raw-samples','value':%p}}", values);
+    g_assert_true(qdict_haskey(reply, ok ? "return" : "error"));
+    qobject_unref(reply);
+}
+
+static void test_optical(void)
+{
+    QTestState *s = init_board("");
+    QDict *reply, *status;
+
+    qtest_writel(s, AP_GPIO0, OPTICAL_CS);
+    qtest_writel(s, AP_GPIO0 + 4, OPTICAL_CS);
+    qtest_writel(s, SENS_SPILCD, 0x70100);
+    qtest_writel(s, SENS_SPILCD + 4, 2);
+
+    g_assert_cmphex(optical_read(s, 0x36, 2), ==, 0xaa55);
+    optical_write(s, 0x1ec, 0x55aa);
+    g_assert_cmphex(optical_read(s, 0x1ec, 2), ==, 0x55aa);
+    optical_write(s, 0x700, 0x30);
+    g_assert_cmpint(optical_read(s, 0x718, 2), ==, 1);
+    optical_enqueue(s, 1, 0, false);
+    optical_write(s, 0x504, 2);
+    optical_write(s, 0, 1);
+    optical_enqueue(s, 0, 0, false);
+    optical_enqueue(s, 2, UINT32_MAX, false);
+    optical_enqueue(s, 1, 0x80123456, true);
+    g_assert_cmphex(optical_read(s, 0x508, 2), ==, 0);
+    optical_enqueue(s, 512, 0, false);
+    g_assert_cmpuint(optical_read(s, 0x50a, 2), ==, 1);
+    optical_enqueue(s, 1, UINT32_MAX, true);
+    g_assert_cmphex(optical_read(s, 0x508, 2), ==, 0x20);
+    optical_write(s, 0x508, 0x20);
+    g_assert_cmphex(optical_read(s, 0x508, 2), ==, 0);
+    g_assert_cmpuint(optical_read(s, 0x50a, 2), ==, 2);
+
+    /* Partial reads do not drop, replay or pad the rest of a word. */
+    g_assert_cmphex(optical_read(s, 0xaaaa, 1), ==, 0x80);
+    g_assert_cmphex(optical_read(s, 0xaaaa, 3), ==, 0x123456);
+    g_assert_cmphex(optical_read(s, 0xaaaa, 4), ==, UINT32_MAX);
+    g_assert_cmphex(optical_read(s, 0xaaaa, 4), ==, 0);
+    optical_enqueue(s, 512, 0, true);
+    g_assert_cmpuint(optical_read(s, 0x50a, 2), ==, 512);
+    optical_enqueue(s, 1, 0, false);
+    optical_write(s, 0, 0);
+    g_assert_cmpuint(optical_read(s, 0x508, 4), ==, 0);
+    optical_enqueue(s, 1, 0, false);
+    reply = qtest_qmp(s, "{'execute':'qom-get','arguments':"
+                      "{'path':'/machine/optical','property':'status'}}");
+    status = qdict_get_qdict(reply, "return");
+    g_assert_false(qdict_get_bool(status, "enabled"));
+    g_assert_cmpint(qdict_get_int(status, "submitted"), ==, 514);
+    g_assert_cmpint(qdict_get_int(status, "read_bytes"), ==, 8);
+    g_assert_cmpint(qdict_get_int(status, "discarded_bytes"), ==, 2048);
+    qobject_unref(reply);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     if (qtest_has_machine("miwear")) {
+        qtest_add_func("/best1600/sensor/optical", test_optical);
         qtest_add_func("/best1600/gnss/power", test_gnss_power);
         qtest_add_func("/best1600/audio/media-client", test_media_client);
         qtest_add_func("/best1600/bt/observation", test_bt_observation);

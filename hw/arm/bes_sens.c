@@ -11,6 +11,30 @@
 #include "hw/ssi/ssi.h"
 #include "system/address-spaces.h"
 
+static Object *bes_sensor_spi(Object *parent, const char *name,
+                              DeviceState *gpio, DeviceState *spi,
+                              const BesBoardSpi *cfg)
+{
+    DeviceState *sensor = qdev_new(cfg->type);
+    qemu_irq cs;
+
+    if (parent) {
+        object_property_add_child(parent, name, OBJECT(sensor));
+    }
+    if (cfg->chip_id) {
+        qdev_prop_set_uint8(sensor, "chip-id", cfg->chip_id);
+    }
+    ssi_realize_and_unref(sensor, PL022(spi)->ssi, &error_fatal);
+    cs = qdev_get_gpio_in_named(sensor, SSI_GPIO_CS, 0);
+    if (cfg->cs_gpio) {
+        qdev_connect_gpio_out(gpio, cfg->cs_gpio, cs);
+    } else {
+        qdev_connect_gpio_out_named(spi, "cs0", 0, cs);
+    }
+    qdev_connect_gpio_out(sensor, 0, qdev_get_gpio_in(gpio, cfg->irq_gpio));
+    return OBJECT(sensor);
+}
+
 /*
  * N62 SENS hal_dma_open at 0x67e87c and o65 SENS 0x26120c90:
  * IRQ 2, RX/TX requests 6/7 for SPI0 and 8/9 for SPILCD.
@@ -41,22 +65,11 @@ DeviceState *bes_sensor_dma(BesMachineState *bms, DeviceState *sens,
         qdev_connect_gpio_out_named(dma, "tx-done", req + 1,
             qdev_get_gpio_in_named(spi, "tx-done", 0));
         bes_gnss_spi(bms, i, gpio, spi);
+        if (board->optical.type && board->optical.bus == i) {
+            bes_sensor_spi(OBJECT(bms), "optical", gpio, spi, &board->optical);
+        }
         if (board->imu.type && board->imu.bus == i) {
-            DeviceState *imu = qdev_new(board->imu.type);
-
-            if (board->imu.chip_id) {
-                qdev_prop_set_uint8(imu, "chip-id", board->imu.chip_id);
-            }
-            ssi_realize_and_unref(imu, PL022(spi)->ssi, &error_fatal);
-            qemu_irq cs = qdev_get_gpio_in_named(imu, SSI_GPIO_CS, 0);
-            if (board->imu.cs_gpio) {
-                qdev_connect_gpio_out(gpio, board->imu.cs_gpio, cs);
-            } else {
-                qdev_connect_gpio_out_named(spi, "cs0", 0, cs);
-            }
-            qdev_connect_gpio_out(imu, 0,
-                qdev_get_gpio_in(gpio, board->imu.irq_gpio));
-            bms->imu_input = OBJECT(imu);
+            bms->imu_input = bes_sensor_spi(NULL, NULL, gpio, spi, &board->imu);
         }
     }
     return dma;
