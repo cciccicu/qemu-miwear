@@ -47,27 +47,33 @@ struct Tma525State {
     bool asleep, suspended;
 };
 
-static void tma_queue(Tma525State *s, TmaReport *r)
+static bool tma_queue(Tma525State *s, TmaReport *r)
 {
     uint8_t *p = r->data;
     unsigned n = ARRAY_SIZE(s->reports);
     unsigned end = (s->head + s->count) % n;
     unsigned prev = (end + n - 1) % n;
+    unsigned event = p[8] >> 5;
 
     stw_le_p(p, r->size);
-    /* Coalesce movement only behind a pending packet. Never rewrite the
-     * record currently exposed on the bus or drop an edge for a motion. */
-    if (s->count > 1 && p[2] == TMA_CONTACT && (p[8] >> 5) == TMA_MOVE &&
+    /*
+     * Coalesce trailing moves, preferring a release to a move on overflow.
+     * Never replace the report currently exposed on the bus.
+     */
+    if (s->count > 1 && p[2] == TMA_CONTACT &&
+        (event == TMA_MOVE || (s->count == n && event == TMA_UP)) &&
         s->reports[prev].data[2] == TMA_CONTACT &&
         (s->reports[prev].data[8] >> 5) == TMA_MOVE) {
         s->reports[prev] = *r;
     } else if (s->count == n) {
         qemu_log_mask(LOG_GUEST_ERROR, "tma525: report queue overrun\n");
+        return false;
     } else {
         s->reports[end] = *r;
         s->count++;
         qemu_irq_lower(s->irq);
     }
+    return true;
 }
 
 static void tma_command(Tma525State *s)
@@ -223,9 +229,10 @@ static void tma_sync(DeviceState *dev)
     stw_le_p(p + 11, s->y);
     p[13] = s->pressed ? 80 : 0;
     p[14] = p[15] = 6;
-    s->reported = s->pressed;
-    trace_tma525_touch(p[8] >> 5, s->x, s->y);
-    tma_queue(s, &r);
+    if (tma_queue(s, &r)) {
+        s->reported = s->pressed;
+        trace_tma525_touch(p[8] >> 5, s->x, s->y);
+    }
 }
 
 static const QemuInputHandler tma_handler = {
