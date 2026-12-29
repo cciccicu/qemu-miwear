@@ -1505,6 +1505,10 @@ void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
             bms->light_input = (BesAnalogInput) {
                 OBJECT(light), hx322x_light, hx322x_status,
             };
+        } else if (object_dynamic_cast(OBJECT(light), "w1150.als")) {
+            bms->light_input = (BesAnalogInput) {
+                OBJECT(light), w1150_light, w1150_status,
+            };
         } else if (object_dynamic_cast(OBJECT(light), "ltr308")) {
             bms->light_input = (BesAnalogInput) {
                 OBJECT(light), ltr308_light, ltr308_status,

@@ -19,6 +19,8 @@ void hx322x_status(Object *obj, QDict *d);
 
 void icp10125_environment(Object *obj, int32_t pa, int32_t centi_c);
 void icp10125_status(Object *obj, QDict *d);
+void w1150_light(Object *obj, int32_t ambient, int32_t infrared);
+void w1150_status(Object *obj, QDict *d);
 void ltr308_light(Object *obj, int32_t ambient, int32_t infrared);
 void ltr308_status(Object *obj, QDict *d);
 
