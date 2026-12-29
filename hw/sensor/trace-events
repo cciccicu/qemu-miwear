@@ -19,3 +19,6 @@ bmi270_sample(bool accel, bool gyro, uint32_t count) "acc %d gyro %d used %u"
 hx3507d_read(uint8_t reg, uint8_t data) "reg 0x%02x -> 0x%02x"
 hx3507d_write(uint8_t reg, uint8_t data) "reg 0x%02x <- 0x%02x"
 hx3507d_motion(int dy, int total) "dy %d pending %d"
+
+# icm42607p.c
+icm42607p_queue(uint8_t header, uint16_t records, uint32_t bytes) "header 0x%02x records %u bytes %u"
