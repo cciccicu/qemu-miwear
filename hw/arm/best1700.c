@@ -47,6 +47,7 @@
 #include "target/arm/multiprocessing.h"
 #include "hw/arm/boot.h"
 #include "hw/arm/bes_board.h"
+#include "hw/arm/machines-qom.h"
 #include "hw/arm/bes_m55.h"
 #include "hw/misc/cw2215.h"
 #include "hw/misc/sgm41551.h"
@@ -1498,8 +1499,27 @@ static const BesSoc best1700_soc = {
     .reset = best1700_reset,
 };
 
+static void best1700_machine_class_init(ObjectClass *oc, const void *data)
+{
+    static const char *const cpus[] = { ARM_CPU_TYPE_NAME("cortex-m55"), NULL };
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    BES_MACHINE_CLASS(oc)->chip = best1700_soc.chip;
+    mc->desc = "BEST1700 (Cortex-M55)";
+    mc->default_cpu_type = cpus[0];
+    mc->valid_cpu_types = cpus;
+}
+
 static void best1700_register(void)
 {
+    static const TypeInfo machine = {
+        .name = MACHINE_TYPE_NAME("best1700"),
+        .parent = TYPE_BES_MACHINE,
+        .class_init = best1700_machine_class_init,
+        .interfaces = arm_machine_interfaces,
+    };
+
+    type_register_static(&machine);
     bes_soc_register(&best1700_soc);
 }
 

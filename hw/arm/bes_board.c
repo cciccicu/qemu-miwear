@@ -41,7 +41,6 @@
 #include "qapi/visitor.h"
 #include "qapi/qapi-builtin-visit.h"
 #include "system/reset.h"
-#include "target/arm/cpu-qom.h"
 
 #define SENS_GH3020 { .type = "gh3020", .bus = 1, \
                       .cs_gpio = 21, .irq_gpio = 14 }
@@ -1214,24 +1213,6 @@ static const BesBoard bes_boards[] = {
     },
 };
 
-/* machine-level facts of each chip (the SoCs register their code later) */
-static const struct {
-    const char *chip;
-    const char *desc;
-    const char *cpu_type;
-} bes_chips[] = {
-    { "best1503", "BEST1503 / BES2700iMP (Cortex-M33)",
-      ARM_CPU_TYPE_NAME("cortex-m33") },
-    { "best1600", "BEST1600 (Cortex-M55)",
-      ARM_CPU_TYPE_NAME("cortex-m55") },
-    { "best1700", "BEST1700 (Cortex-M55)",
-      ARM_CPU_TYPE_NAME("cortex-m55") },
-    { "best1502x", "BEST1502X (Cortex-M33)",
-      ARM_CPU_TYPE_NAME("cortex-m33") },
-    { "best1502p", "BEST1502P (Cortex-M33)",
-      ARM_CPU_TYPE_NAME("cortex-m33") },
-};
-
 static GSList *bes_socs;
 
 void bes_soc_register(const BesSoc *soc)
@@ -1259,6 +1240,9 @@ static void bes_board_list(void)
 
     printf("Board profiles (profile=<name>):\n");
     for (i = 0; i < ARRAY_SIZE(bes_boards); i++) {
+        if (!bes_soc_find(bes_boards[i].chip)) {
+            continue;
+        }
         printf("  %-8s %-9s %s (firmware %s)\n",
                bes_boards[i].name, bes_boards[i].chip, bes_boards[i].desc,
                bes_boards[i].product);
@@ -1509,7 +1493,7 @@ static void bes_machine_init(MachineState *ms)
     }
     if (!chip) {
         error_report("the firmware does not name its chip (no CHIP= in its "
-                     "boot info); use -M best1503 or -M best1700");
+                     "boot info); use a chip-specific machine from -M help");
         exit(1);
     }
     soc = bes_soc_find(chip);
@@ -1760,25 +1744,6 @@ static void miwear_machine_class_init(ObjectClass *oc, const void *data)
                               "board from the firmware)";
 }
 
-static void bes_chip_machine_class_init(ObjectClass *oc, const void *data)
-{
-    MachineClass *mc = MACHINE_CLASS(oc);
-    const char *chip = data;
-    int i;
-
-    BES_MACHINE_CLASS(oc)->chip = chip;
-    for (i = 0; i < ARRAY_SIZE(bes_chips); i++) {
-        if (g_str_equal(bes_chips[i].chip, chip)) {
-            static const char *valid[ARRAY_SIZE(bes_chips)][2];
-
-            valid[i][0] = bes_chips[i].cpu_type;
-            mc->desc = bes_chips[i].desc;
-            mc->default_cpu_type = bes_chips[i].cpu_type;
-            mc->valid_cpu_types = valid[i];
-        }
-    }
-}
-
 static const TypeInfo bes_machine_types[] = {
     {
         .name = TYPE_BES_MACHINE,
@@ -1793,18 +1758,6 @@ static const TypeInfo bes_machine_types[] = {
         .name = MACHINE_TYPE_NAME("miwear"),
         .parent = TYPE_BES_MACHINE,
         .class_init = miwear_machine_class_init,
-        .interfaces = arm_machine_interfaces,
-    }, {
-        .name = MACHINE_TYPE_NAME("best1503"),
-        .parent = TYPE_BES_MACHINE,
-        .class_init = bes_chip_machine_class_init,
-        .class_data = "best1503",
-        .interfaces = arm_machine_interfaces,
-    }, {
-        .name = MACHINE_TYPE_NAME("best1700"),
-        .parent = TYPE_BES_MACHINE,
-        .class_init = bes_chip_machine_class_init,
-        .class_data = "best1700",
         .interfaces = arm_machine_interfaces,
     },
 };

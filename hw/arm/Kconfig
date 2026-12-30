@@ -1,77 +1,62 @@
 config BES_BOARD
     bool
-    select AG3335
-    select GPIO_KEYS
+    select ARM_V7M
+    select ARM_TIMER
+    select UNIMP
+    select PL011
     select PL022
+    select GPIO_KEYS
+    select SPLIT_IRQ
+    select BES_IMAGE
+    select BES_STUB
+    select BES_FLASH
+    select BES_PSRAM
+    select BES_CMU
+    select BES_DMA
+    select BES_GPIO
+    select BES_I2C
+    select BES_BTSS
+    select BEST1700_DSI
+    select VSI_VGLITE
+    # The shared battery model drives both the PMU ADC and external gauge.
+    select BES_PMU
+    select CW2215
+    select AG3335
     select DPS310
     select MSPC120
     select DA9168
     select RAM_HAPTIC
     select FS1818
+    select NCI_NFCC
 
 config BEST1503
     bool
     default y
     depends on TCG && ARM
     select BES_BOARD
-    select ARM_V7M
-    select UNIMP
-    select PL011
-    select ARM_TIMER
-    select BES_IMAGE
-    select BES_STUB
     select BES_AONCMU
-    select BES_FLASH
-    select BES_PSRAM
-    select BES_CMU
-    select BES_PMU
-    select BES_I2C
-    select BES_LCDC
-    select BES_DMA
-    select SPLIT_IRQ
-    select BES_BTSS
-    select BES_GPIO
     select BES_PSC
-    select BEST1700_DSI
     select SY6103X
     select SC7061
     select HP4560X
-    select NCI_NFCC
     select ZINITIX_TS
     select HYNITRON_TS
     select TMA525_TS
-    select VSI_VGLITE
 
 config BEST1700
     bool
     default y
     depends on TCG && ARM
     select BES_BOARD
-    select ARM_V7M
-    select UNIMP
-    select PL011
-    select ARM_TIMER
-    select BES_IMAGE
-    select BES_FLASH
-    select BES_PSRAM
-    select BES_DMA
-    select BES_I2C
-    select BES_STUB
     select OR_IRQ
     select SDHCI
     select SD
     select BEST1700_CMU
-    select BEST1700_DSI
     select BEST1700_BTHROM
-    select CW2215
     select SGM41551
     select SGM25062
-    select BES_GPIO
     select BES_ISPI
-    select BES_BTSS
     select RAYDIUM_TS
-    select NCI_NFCC
-    select VSI_VGLITE
 
 config ARM_VIRT
     bool

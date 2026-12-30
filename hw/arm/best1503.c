@@ -27,6 +27,7 @@
 #include "target/arm/multiprocessing.h"
 #include "hw/arm/boot.h"
 #include "hw/arm/bes_board.h"
+#include "hw/arm/machines-qom.h"
 #include "hw/i2c/i2c.h"
 #include "hw/ssi/pl022.h"
 #include "hw/ssi/ssi.h"
@@ -1222,8 +1223,27 @@ static const BesSoc best1502p_soc = {
     .init = best1503_init,
 };
 
+static void best1503_machine_class_init(ObjectClass *oc, const void *data)
+{
+    static const char *const cpus[] = { ARM_CPU_TYPE_NAME("cortex-m33"), NULL };
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    BES_MACHINE_CLASS(oc)->chip = best1503_soc.chip;
+    mc->desc = "BEST1503 / BES2700iMP (Cortex-M33)";
+    mc->default_cpu_type = cpus[0];
+    mc->valid_cpu_types = cpus;
+}
+
 static void best1503_register(void)
 {
+    static const TypeInfo machine = {
+        .name = MACHINE_TYPE_NAME("best1503"),
+        .parent = TYPE_BES_MACHINE,
+        .class_init = best1503_machine_class_init,
+        .interfaces = arm_machine_interfaces,
+    };
+
+    type_register_static(&machine);
     bes_soc_register(&best1503_soc);
     bes_soc_register(&best1502p_soc);
     bes_soc_register(&best1502x_soc);
