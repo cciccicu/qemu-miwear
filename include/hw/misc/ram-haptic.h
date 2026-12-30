@@ -9,6 +9,7 @@
 #include "qemu/timer.h"
 
 #define TYPE_AW86225 "aw86225"
+#define TYPE_SIH6889 "sih6889"
 #define TYPE_RAM_HAPTIC "ram-haptic"
 OBJECT_DECLARE_TYPE(RamHapticState, RamHapticClass, RAM_HAPTIC)
 

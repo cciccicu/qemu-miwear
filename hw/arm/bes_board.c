@@ -61,6 +61,7 @@
 static const BesBoard bes_boards[] = {
     {
         .name = "p67",
+        .haptic = { TYPE_SIH6889, 2, 0x6b, -1 },
         .desc = "Xiaomi Smart Band 10 Pro",
         .chip = "best1503",
         .product = "miwear.watch.p67cn",
@@ -1144,6 +1145,7 @@ static const BesBoard bes_boards[] = {
     },
     {
         .name = "q63",
+        .haptic = { TYPE_SIH6889, 1, 0x6b, -1 },
         /* BTH 0x0c0880c2: HX3510M on I2C3, ID 35:22, interrupt P5_5. */
         .crown = { .type = TYPE_HX3510M, .link = BES_CROWN_I2C,
                    .bus = 3, .addr = 0x32, .irq = 45,

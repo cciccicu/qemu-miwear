@@ -303,6 +303,70 @@ static uint32_t i2c_read_be(QTestState *s, uint32_t base, uint8_t reg,
     return result;
 }
 
+static void test_sih6889(void)
+{
+    /* One 12-sample effect, followed by enough bytes to resemble a header. */
+    const uint8_t table[] = { 1, 8, 5, 8, 16, 8, 17, 8, 23 };
+    g_autofree char *nand = NULL;
+    QTestState *s = init_board("p67", "best1503", &nand);
+    uint32_t bus = 0x40060000;
+    QDict *out;
+
+    qtest_writel(s, bus + 4, 0x6b);
+    qtest_writel(s, bus + 0x6c, 1);
+    g_assert_cmphex(i2c_read_be(s, bus, 0, 1), ==, 0x89);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x0e, 1), ==, 1);
+
+    i2c_write_reg(s, bus, 0x20, 8);
+    i2c_write_reg(s, bus, 0x04, 0x80);
+    qtest_writel(s, bus + 0x10, 0x2a);
+    for (size_t i = 0; i < sizeof(table); i++) {
+        qtest_writel(s, bus + 0x10,
+                     table[i] | (i + 1 == sizeof(table) ? 0x200 : 0));
+    }
+    i2c_write_reg(s, bus, 0x04, 0);
+    i2c_write_reg(s, bus, 0x04, 0x80);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x2a, 3), ==, 0x010805);
+    i2c_write_reg(s, bus, 0x04, 0);
+    i2c_write_reg(s, bus, 0x34, 0x27);
+    i2c_write_reg(s, bus, 0x10, 2); /* Past the end of the table. */
+    i2c_write_reg(s, bus, 0x0f, 0x11);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x0e, 1), ==, 1);
+
+    /* 12 kHz, play twice then wait 3 ms. Repeat this sequence once. */
+    i2c_write_reg(s, bus, 7, 89);
+    i2c_write_reg(s, bus, 0x10, 1);
+    i2c_write_reg(s, bus, 0x11, 0x83);
+    i2c_write_reg(s, bus, 0x18, 0x10);
+    i2c_write_reg(s, bus, 0x1c, 0x21);
+    i2c_write_reg(s, bus, 0x0f, 0x11);
+    qtest_clock_step(s, 9999999);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x0e, 1), ==, 4);
+    qtest_clock_step(s, 1);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x0e, 1), ==, 1);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x0f, 1), ==, 0x10);
+    g_assert_cmphex(i2c_read_be(s, bus, 2, 1), ==, 4);
+    g_assert_cmphex(i2c_read_be(s, bus, 2, 1), ==, 0);
+
+    i2c_write_reg(s, bus, 0x18, 0xf0);
+    i2c_write_reg(s, bus, 0x0f, 0x11);
+    qtest_clock_step(s, 36000000);
+    g_assert_cmphex(i2c_read_be(s, bus, 0x0e, 1), ==, 4);
+    i2c_write_reg(s, bus, 0x0f, 0x10);
+    i2c_write_reg(s, bus, 0x0f, 0x10);
+    out = machine_dict(s, "haptic-status");
+    g_assert_cmpint(qdict_get_int(out, "haptic_effects"), ==, 2);
+    g_assert_cmpint(qdict_get_int(out, "haptic_errors"), ==, 1);
+    g_assert_cmpint(qdict_get_int(out, "haptic_completed"), ==, 1);
+    g_assert_cmpint(qdict_get_int(out, "haptic_stopped"), ==, 1);
+    g_assert_cmpint(qdict_get_int(out, "haptic_elapsed_us"), ==, 36000);
+    g_assert_cmpint(qdict_get_int(out, "haptic_ram_bytes"), ==, sizeof(table));
+    g_assert_cmpint(qdict_get_int(out, "haptic_ram_reads"), ==, 3);
+    qobject_unref(out);
+    qtest_quit(s);
+    unlink(nand);
+}
+
 static void test_band_haptics(void)
 {
     static const struct {
@@ -888,6 +952,7 @@ int main(int argc, char **argv)
         qtest_add_func("/best15xx/light/w1150", test_w1150);
         qtest_add_func("/best15xx/sens/1502x", test_hub_x);
         qtest_add_func("/best15xx/sens/1502p", test_hub_p);
+        qtest_add_func("/best15xx/haptic/sih6889", test_sih6889);
         qtest_add_func("/best15xx/haptic/aw86225", test_band_haptics);
         qtest_add_func("/best15xx/pcm/amplifier", test_amplifier);
         qtest_add_func("/best15xx/pcm/speaker", test_i2s_playback);
