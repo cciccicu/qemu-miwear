@@ -16,38 +16,56 @@
  * The input lines are the board's: "vbus" = a charger is plugged in,
  * "full" = the cell is charged (charge done instead of fast charge).
  *
+ * XRING T1 drivers use bit 1 for VBUS and program the active-low
+ * enable, high-impedance switch and requested current. Keep their
+ * status layout separate from the externally driven charge state.
+ *
  * This code is licensed under the GPL version 2 or later.
  */
 
 #include "qemu/osdep.h"
-#include "hw/i2c/i2c.h"
 #include "hw/misc/sy6103x.h"
 #include "trace.h"
 
+#define SY_CONTROL          0x01
+#define SY_CURRENT          0x02
 #define SY_STATUS           0x08
-#define SY_STATUS_PG        0x04
+#define SY_STATUS_VBUS      BIT(1)
+#define SY_STATUS_PG        BIT(2)
 #define SY_CHRG_FAST        (2 << 3)
 #define SY_CHRG_DONE        (3 << 3)
 #define SY_CHIP_ID          0x60
 #define SY_CHIP_ID_VAL      0x98
 
-struct SY6103XState {
-    I2CSlave parent_obj;
-
-    uint8_t regs[256];
-    uint8_t ptr;
-    bool ptr_set;               /* first byte of a write transfer seen */
-    bool vbus;
-    bool full;
-};
-
-static uint8_t sy6103x_reg(SY6103XState *s, uint8_t reg)
+static void sy6103x_defaults(SY6103XState *s)
 {
-    if (reg == SY_STATUS) {
-        return s->vbus ? SY_STATUS_PG |
-                         (s->full ? SY_CHRG_DONE : SY_CHRG_FAST) : 0;
+    memset(s->regs, 0, sizeof(s->regs));
+    s->regs[SY_CHIP_ID] = SY_CHIP_ID_VAL;
+}
+
+bool sy6103x_charging(SY6103XState *s)
+{
+    if (s->mode == SY6103X_PROGRAMMED) {
+        return s->vbus && !(s->regs[SY_CONTROL] & (BIT(3) | BIT(4)));
     }
-    return s->regs[reg];
+    return s->vbus && !s->full;
+}
+
+/* Requested current, before thermal and analog input limits. */
+int sy6103x_current_ma(SY6103XState *s)
+{
+    return sy6103x_charging(s) ? ((s->regs[SY_CURRENT] & 0x3f) + 1) * 8 : 0;
+}
+
+static uint8_t sy6103x_status(SY6103XState *s)
+{
+    if (!s->vbus) {
+        return 0;
+    }
+    if (s->mode == SY6103X_PROGRAMMED) {
+        return SY_STATUS_VBUS | (sy6103x_charging(s) ? SY_CHRG_FAST : 0);
+    }
+    return SY_STATUS_PG | (s->full ? SY_CHRG_DONE : SY_CHRG_FAST);
 }
 
 static int sy6103x_event(I2CSlave *i2c, enum i2c_event event)
@@ -63,27 +81,35 @@ static int sy6103x_event(I2CSlave *i2c, enum i2c_event event)
 static uint8_t sy6103x_recv(I2CSlave *i2c)
 {
     SY6103XState *s = SY6103X(i2c);
-    uint8_t v = sy6103x_reg(s, s->ptr);
+    uint8_t reg = s->ptr++;
+    uint8_t v = reg == SY_STATUS ? sy6103x_status(s) : s->regs[reg];
 
-    trace_sy6103x_read(s->ptr, v);
-    s->ptr++;
+    s->reads++;
+    trace_sy6103x_read(reg, v);
     return v;
 }
 
 static int sy6103x_send(I2CSlave *i2c, uint8_t data)
 {
     SY6103XState *s = SY6103X(i2c);
+    uint8_t reg;
 
     if (!s->ptr_set) {
         s->ptr = data;
         s->ptr_set = true;
         return 0;
     }
-    trace_sy6103x_write(s->ptr, data);
-    if (s->ptr != SY_CHIP_ID && s->ptr != SY_STATUS) {
-        s->regs[s->ptr] = data;
+    reg = s->ptr++;
+    s->writes++;
+    trace_sy6103x_write(reg, data);
+    if (s->mode == SY6103X_PROGRAMMED && reg == SY_CURRENT && (data & BIT(7))) {
+        sy6103x_defaults(s);
+    } else if (reg != SY_CHIP_ID && reg != SY_STATUS) {
+        s->regs[reg] = data;
     }
-    s->ptr++;
+    if (s->changed) {
+        s->changed(s->opaque);
+    }
     return 0;
 }
 
@@ -91,8 +117,8 @@ static void sy6103x_reset(DeviceState *dev)
 {
     SY6103XState *s = SY6103X(dev);
 
-    memset(s->regs, 0, sizeof(s->regs));
-    s->regs[SY_CHIP_ID] = SY_CHIP_ID_VAL;
+    sy6103x_defaults(s);
+    s->reads = s->writes = 0;
     s->ptr = 0;
     s->ptr_set = false;
 }

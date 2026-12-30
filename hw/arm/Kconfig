@@ -805,6 +805,7 @@ config ARMSSE
 
 config XRING_T1
     bool
+    select SY6103X
     select AG3335
     select MSPC120
     select DA9168
