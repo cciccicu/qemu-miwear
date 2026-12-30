@@ -180,6 +180,7 @@ static void haptic_init(Object *obj)
 {
     RamHapticState *s = RAM_HAPTIC(obj);
 
+    s->supply_mv = 4000;
     timer_init_ns(&s->timer, QEMU_CLOCK_VIRTUAL, haptic_done, s);
 }
 

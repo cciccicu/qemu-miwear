@@ -437,7 +437,7 @@ static void test_q63_cw2215_default_state(void)
 #define BTH_I2C1 0x50007000
 #define BTH_I2C3 0x5000a000
 
-static uint8_t bth_read(QTestState *s, uint32_t bus, uint8_t reg)
+static uint8_t i2c_read_reg(QTestState *s, uint32_t bus, uint8_t reg)
 {
     qtest_writel(s, bus + I2C_DATA_CMD, reg);
     qtest_writel(s, bus + I2C_DATA_CMD, 0x400 | I2C_CMD_READ | I2C_CMD_STOP);
@@ -454,7 +454,7 @@ static void test_bth_haptic(const void *data)
     }
     qtest_writel(s, BTH_I2C1 + I2C_ENABLE, 1);
     qtest_writel(s, BTH_I2C1 + I2C_TAR, 0x58);
-    g_assert_cmphex(bth_read(s, BTH_I2C1, 0x64), ==, 0x80);
+    g_assert_cmphex(i2c_read_reg(s, BTH_I2C1, 0x64), ==, 0x80);
     /* Starting an empty wave must never count as a vibration. */
     qtest_writel(s, BTH_I2C1 + I2C_DATA_CMD, 0x0a);
     qtest_writel(s, BTH_I2C1 + I2C_DATA_CMD, 1 | I2C_CMD_STOP);
@@ -469,6 +469,33 @@ static void test_bth_haptic(const void *data)
     qtest_quit(s);
 }
 
+static void test_q63_haptic_supply(void)
+{
+    QTestState *s = start_best1700("q63");
+    const uint32_t bus = 0x40007000;
+
+    if (!s) {
+        return;
+    }
+    qtest_writel(s, bus + I2C_ENABLE, 1);
+    qtest_writel(s, bus + I2C_TAR, 0x6b);
+    g_assert_cmphex(i2c_read_reg(s, bus, 0), ==, 0x89);
+    qtest_writel(s, bus + I2C_DATA_CMD, 5);
+    qtest_writel(s, bus + I2C_DATA_CMD, 3 | I2C_CMD_STOP);
+    g_assert_cmphex(i2c_read_reg(s, bus, 2), ==, 4);
+    qtest_qmp_assert_success(s,
+        "{'execute':'qom-set','arguments':{'path':'/machine',"
+        "'property':'battery-level','value':0}}");
+    /* Old sample at 80% (4220 mV) remains until the next measurement. */
+    g_assert_cmphex(i2c_read_reg(s, bus, 0x58), ==, 0x50);
+    g_assert_cmphex(i2c_read_reg(s, bus, 0x59), ==, 0x46);
+    qtest_writel(s, bus + I2C_DATA_CMD, 5);
+    qtest_writel(s, bus + I2C_DATA_CMD, 3 | I2C_CMD_STOP);
+    g_assert_cmphex(i2c_read_reg(s, bus, 0x58), ==, 0x40);
+    g_assert_cmphex(i2c_read_reg(s, bus, 0x59), ==, 0x60);
+    qtest_quit(s);
+}
+
 static void test_q63_crown(void)
 {
     QTestState *s = start_best1700("q63");
@@ -479,8 +506,8 @@ static void test_q63_crown(void)
     }
     qtest_writel(s, BTH_I2C3 + I2C_ENABLE, 1);
     qtest_writel(s, BTH_I2C3 + I2C_TAR, 0x32);
-    g_assert_cmphex(bth_read(s, BTH_I2C3, 0), ==, 0x35);
-    g_assert_cmphex(bth_read(s, BTH_I2C3, 1), ==, 0x22);
+    g_assert_cmphex(i2c_read_reg(s, BTH_I2C3, 0), ==, 0x35);
+    g_assert_cmphex(i2c_read_reg(s, BTH_I2C3, 1), ==, 0x22);
     qtest_writel(s, BTH_I2C3 + I2C_DATA_CMD, 3);
     qtest_writel(s, BTH_I2C3 + I2C_DATA_CMD, 0x1d | I2C_CMD_STOP);
     g_assert_cmphex(qtest_readl(s, gpio1 + 0x50) & irq, ==, irq);
@@ -489,11 +516,11 @@ static void test_q63_crown(void)
         "{'type':'btn','data':{'button':'wheel-down','down':true}},"
         "{'type':'btn','data':{'button':'wheel-down','down':false}}]}}");
     g_assert_cmphex(qtest_readl(s, gpio1 + 0x50) & irq, ==, 0);
-    g_assert_cmphex(bth_read(s, BTH_I2C3, 2), ==, 0x80);
+    g_assert_cmphex(i2c_read_reg(s, BTH_I2C3, 2), ==, 0x80);
     g_assert_cmphex(qtest_readl(s, gpio1 + 0x50) & irq, ==, irq);
-    g_assert_cmphex(bth_read(s, BTH_I2C3, 7), ==, 0xf0);
-    g_assert_cmphex(bth_read(s, BTH_I2C3, 9), ==, 0xff);
-    g_assert_cmphex(bth_read(s, BTH_I2C3, 2), ==, 0);
+    g_assert_cmphex(i2c_read_reg(s, BTH_I2C3, 7), ==, 0xf0);
+    g_assert_cmphex(i2c_read_reg(s, BTH_I2C3, 9), ==, 0xff);
+    g_assert_cmphex(i2c_read_reg(s, BTH_I2C3, 2), ==, 0);
     qtest_quit(s);
 }
 
@@ -615,6 +642,7 @@ int main(int argc, char **argv)
                         test_bth_optical);
     qtest_add_data_func("/best1700/q63/optical", "q63",
                         test_bth_optical);
+    qtest_add_func("/best1700/q63/haptic-supply", test_q63_haptic_supply);
     qtest_add_func("/best1700/q63/crown", test_q63_crown);
     qtest_add_func("/best1700/q63/gnss-dma", test_q63_gnss_dma);
     qtest_add_func("/best1700/q63/geometry-and-zero-panel-id",

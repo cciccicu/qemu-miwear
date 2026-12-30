@@ -16,6 +16,7 @@ OBJECT_DECLARE_TYPE(RamHapticState, RamHapticClass, RAM_HAPTIC)
 struct RamHapticState {
     I2CSlave parent_obj;
     QEMUTimer timer;
+    uint32_t supply_mv;
     bool pointer, active;
     uint8_t addr, reg[256], ram[8192];
     uint8_t wave, gain;

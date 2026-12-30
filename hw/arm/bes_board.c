@@ -1900,6 +1900,7 @@ static void bes_battery_apply(BesMachineState *bms)
     BesBatteryLinks *l = &bms->battery;
     bool plugged = bms->battery_charging;
     bool full = bms->battery_level >= 100;
+    uint32_t mv = 3500 + 9 * bms->battery_level;
 
     if (!bms->board) {
         return;
@@ -1907,13 +1908,16 @@ static void bes_battery_apply(BesMachineState *bms)
     b = &bms->board->battery;
     if (l->gauge) {
         /* a typical Li-ion cell, 3.5 V empty .. 4.4 V full */
-        cw2215_set_battery(l->gauge, bms->battery_level,
-                           3500 + 9 * bms->battery_level);
+        cw2215_set_battery(l->gauge, bms->battery_level, mv);
     }
     if (l->pmu && b->ocv_uv) {
-        bes_pmu_set_gpadc_uv(l->pmu, b->vbat_ch,
-                             bes_battery_vbat_pin_uv(b, bms->battery_level,
-                                                     plugged));
+        uint32_t pin = bes_battery_vbat_pin_uv(b, bms->battery_level, plugged);
+
+        bes_pmu_set_gpadc_uv(l->pmu, b->vbat_ch, pin);
+        mv = (pin / 1000) * b->vbat_ratio / 1000;
+    }
+    if (bms->haptic) {
+        RAM_HAPTIC(bms->haptic)->supply_mv = mv;
     }
     if (l->pmu && b->vbus_ratio) {
         bes_pmu_set_gpadc_uv(l->pmu, b->vbus_ch,

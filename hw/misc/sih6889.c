@@ -25,6 +25,8 @@ enum {
     SIH_DATA = 0x2a,
     SIH_RTP = 0x2b,
     SIH_PWM = 0x34,
+    SIH_ADC_HI = 0x58,
+    SIH_ADC_VBAT = 0x59,
 };
 
 #define INT_DONE BIT(2)
@@ -88,11 +90,21 @@ static void sih_write(RamHapticState *s, uint8_t addr, uint8_t data)
     case SIH_ID:
     case SIH_STATUS:
     case SIH_INT:
+    case SIH_ADC_HI:
+    case SIH_ADC_VBAT:
         break;
     case SIH_GO:
         sih_go(s, data);
         break;
     case SIH_DETECT:
+        if (data & BIT(0)) {
+            /* Latch the cell voltage at conversion time, 6.4 V / 2048. */
+            unsigned adc = (s->supply_mv * 2048 + 3200) / 6400;
+
+            s->reg[SIH_ADC_HI] = (adc >> 4) & 0xf0;
+            s->reg[SIH_ADC_VBAT] = adc;
+            s->reg[SIH_INT] |= INT_DONE;
+        }
         s->reg[addr] = data & ~BIT(0);
         break;
     case SIH_CONTROL:
