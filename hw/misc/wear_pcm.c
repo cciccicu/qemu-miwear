@@ -8,7 +8,6 @@
 #include "hw/misc/wear_pcm.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
-#include "qemu/base64.h"
 #include "qemu/bswap.h"
 #include "qemu/fifo8.h"
 #include "qemu/units.h"
@@ -282,14 +281,31 @@ static void pcm_output(Object *obj, Visitor *v, const char *name,
     qobject_unref(result);
 }
 
+/* GLib skips non-alphabet bytes and accepts nonzero padding bits. Check
+ * the input in place instead of encoding another copy of the PCM buffer. */
+static bool pcm_base64_valid(const char *text, size_t len)
+{
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t digits = strspn(text, alphabet);
+    size_t pad = len - digits;
+    unsigned last;
+
+    if (!digits || len % 4 || pad > 2 || strspn(text + digits, "=") != pad) {
+        return false;
+    }
+    /* Each '=' leaves two unused low bits in the final six-bit digit. */
+    last = strchr(alphabet, text[digits - 1]) - alphabet;
+    return !(last & ((1u << (2 * pad)) - 1));
+}
+
 static void enqueue(WearPcm *p, QDict *d, Error **errp)
 {
     g_autofree uint8_t *data = NULL;
-    g_autofree char *canonical = NULL;
     int64_t rate, channels, bits;
     WearPcmFormat fmt;
     const char *text;
-    size_t length;
+    size_t encoded, length;
 
     if (d && qdict_size(d) == 1 && qdict_get_try_bool(d, "clear", false)) {
         /* Finish any frame already partly transferred to the guest. */
@@ -317,17 +333,18 @@ static void enqueue(WearPcm *p, QDict *d, Error **errp)
         error_setg(errp, "PCM format differs from the active or queued input");
         return;
     }
-    if (!*text || strlen(text) > 4 * DIV_ROUND_UP(PCM_CAPACITY, 3)) {
+    encoded = strlen(text);
+    if (!encoded || encoded > 4 * DIV_ROUND_UP(PCM_CAPACITY, 3)) {
         error_setg(errp, "Microphone PCM input is empty or too large");
         return;
     }
-    data = qbase64_decode(text, -1, &length, errp);
-    if (!data) {
+    if (!pcm_base64_valid(text, encoded)) {
+        error_setg(errp, "Invalid base64 microphone PCM");
         return;
     }
-    canonical = g_base64_encode(data, length);
-    if (strcmp(text, canonical) || !length || length % frame_bytes(fmt)) {
-        error_setg(errp, "Expected complete PCM frames in canonical base64");
+    data = g_base64_decode(text, &length);
+    if (length % frame_bytes(fmt)) {
+        error_setg(errp, "Expected complete PCM frames");
         return;
     }
     if (length > fifo8_num_free(&p->input)) {
