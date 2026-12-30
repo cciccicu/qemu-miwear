@@ -15,7 +15,8 @@
 #define RAM   0x20010000
 
 /* Only boot metadata is used by the machine. No instructions execute. */
-static QTestState *init_board(const char *profile, const char *chip, char **nand)
+static QTestState *init_board_options(const char *profile, const char *chip,
+                                      char **nand, const char *options)
 {
     g_autofree char *dir = g_dir_make_tmp("best15xx-XXXXXX", NULL);
     g_autofree char *image = NULL;
@@ -48,14 +49,19 @@ static QTestState *init_board(const char *profile, const char *chip, char **nand
         hub = g_build_filename(dir, "vela_sensor.bin", NULL);
         g_assert_true(g_file_set_contents(hub, "SENS", 4, NULL));
     }
-    qts = qtest_initf("-M miwear,profile=%s,nand-image='%s' -kernel '%s'",
-                      profile, *nand, image);
+    qts = qtest_initf("-M miwear,profile=%s,nand-image='%s' -kernel '%s' %s",
+                      profile, *nand, image, options);
     if (hub) {
         unlink(hub);
     }
     unlink(image);
     rmdir(dir);
     return qts;
+}
+
+static QTestState *init_board(const char *profile, const char *chip, char **nand)
+{
+    return init_board_options(profile, chip, nand, "");
 }
 
 static QDict *object_dict(QTestState *s, const char *path, const char *property)
@@ -665,18 +671,18 @@ static void set_fix(QTestState *s, bool on)
     qobject_unref(reply);
 }
 
-static void read_nmea(QTestState *s, char *data, size_t max)
+static void read_nmea(QTestState *s, uint32_t uart, char *data, size_t max)
 {
     size_t n = 0;
 
     while (n < max - 1) {
-        if (qtest_readl(s, UART1 + 0x18) & 0x10) {
+        if (qtest_readl(s, uart + 0x18) & 0x10) {
             qtest_clock_step(s, 10000);
-            if (qtest_readl(s, UART1 + 0x18) & 0x10) {
+            if (qtest_readl(s, uart + 0x18) & 0x10) {
                 break;
             }
         }
-        data[n++] = qtest_readl(s, UART1) & 0xff;
+        data[n++] = qtest_readl(s, uart) & 0xff;
     }
     data[n] = 0;
     for (const char *p = data; *p; p += 5) {
@@ -707,14 +713,14 @@ static void test_gnss_uart(void)
     qtest_writel(s, GPIO1, enable);
     set_fix(s, true);
     qtest_clock_step(s, GNSS_TICK);
-    read_nmea(s, data, sizeof(data));
+    read_nmea(s, UART1, data, sizeof(data));
     g_assert_cmpstr(data, ==, "");
     qtest_writel(s, GPIO1, reset);
     qtest_clock_step(s, GNSS_START);
-    read_nmea(s, data, sizeof(data));
+    read_nmea(s, UART1, data, sizeof(data));
     g_assert_true(g_str_has_prefix(data, "$PAIR011,1*"));
     qtest_clock_step(s, GNSS_TICK);
-    read_nmea(s, data, sizeof(data));
+    read_nmea(s, UART1, data, sizeof(data));
     g_assert_nonnull(strstr(data, "$GNGGA,"));
     g_assert_nonnull(strstr(data, ",3352.12920,S,15112.55800,E,1,08,0.9,-0.9,M"));
     g_assert_nonnull(strstr(data, "$GNRMC,"));
@@ -722,12 +728,12 @@ static void test_gnss_uart(void)
 
     set_fix(s, false);
     qtest_clock_step(s, GNSS_TICK);
-    read_nmea(s, data, sizeof(data));
+    read_nmea(s, UART1, data, sizeof(data));
     g_assert_nonnull(strstr(data, ",V,,,,,,,"));
     g_assert_null(strstr(data, "3352."));
     qtest_writel(s, GPIO1 + 0xc, enable);
     qtest_clock_step(s, GNSS_TICK);
-    read_nmea(s, data, sizeof(data));
+    read_nmea(s, UART1, data, sizeof(data));
     g_assert_cmpstr(data, ==, "");
     status = machine_dict(s, "sensor-status");
     g_assert_false(qdict_get_bool(status, "gnss_powered"));
@@ -740,6 +746,58 @@ static void test_gnss_uart(void)
 }
 
 #define GPIO2 0x4008a000
+#define AP_UART1 0x4000c000
+
+static void test_gnss_ap_uart(void)
+{
+    const char program[512] = "AG3335M_Vtest.15,S,N";
+    const char *query = "$PAIR020*38\r\n";
+    g_autofree char *nand = NULL;
+    g_autofree char *file = NULL;
+    g_autofree char *options = NULL;
+    char data[1024];
+    QTestState *s;
+    QDict *status;
+    int fd = g_file_open_tmp("best15xx-gnss-XXXXXX", &file, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    g_assert_true(g_file_set_contents(file, program, sizeof(program), NULL));
+    options = g_strdup_printf(
+        "-drive if=none,id=bes-gnss,format=raw,readonly=on,file='%s'", file);
+    s = init_board_options("p67", "best1503", &nand, options);
+    qtest_writel(s, AP_UART1 + 0x30, 0x301);
+    qtest_writel(s, AP_UART1 + 0x2c, 0x70);
+    qtest_writel(s, GPIO1 + 4, 1u << (58 - 32));
+    qtest_writel(s, GPIO2 + 4, 1u << (65 - 64));
+    qtest_writel(s, GPIO1, 1u << (58 - 32));
+    qtest_clock_step(s, GNSS_TICK);
+    read_nmea(s, AP_UART1, data, sizeof(data));
+    g_assert_cmpstr(data, ==, "");
+    qtest_writel(s, GPIO2, 1u << (65 - 64));
+    qtest_clock_step(s, GNSS_START);
+    read_nmea(s, AP_UART1, data, sizeof(data));
+    g_assert_cmpstr(data, ==, "$PAIR001,2,0*39\r\n");
+    for (const char *p = query; *p; p++) {
+        qtest_writel(s, AP_UART1, *p);
+    }
+    read_nmea(s, AP_UART1, data, sizeof(data));
+    g_assert_true(g_str_has_prefix(data, "$PAIR020,AG3335M_Vtest.15,S,N*"));
+    set_fix(s, true);
+    qtest_clock_step(s, GNSS_TICK);
+    read_nmea(s, AP_UART1, data, sizeof(data));
+    g_assert_nonnull(strstr(data, ",3352.12920,S,15112.55800,E,"));
+    qtest_writel(s, GPIO2 + 0xc, 1u << (65 - 64));
+    status = machine_dict(s, "sensor-status");
+    g_assert_false(qdict_get_bool(status, "gnss_powered"));
+    g_assert_cmpint(qdict_get_int(status, "gnss_queries"), ==, 1);
+    g_assert_cmpint(qdict_get_int(status, "gnss_samples"), ==, 1);
+    qobject_unref(status);
+    qtest_quit(s);
+    unlink(file);
+    unlink(nand);
+}
+
 #define LCDC  0x40200000
 #define DSI   0x40230000
 
@@ -954,6 +1012,7 @@ int main(int argc, char **argv)
         qtest_add_func("/best15xx/display/qspi", test_qspi_display);
         qtest_add_func("/best15xx/display/reset", test_panel_reset);
         qtest_add_func("/best15xx/gnss/uart", test_gnss_uart);
+        qtest_add_func("/best15xx/gnss/ap-uart", test_gnss_ap_uart);
         qtest_add_func("/best15xx/light/w1150", test_w1150);
         qtest_add_func("/best15xx/sens/1502x", test_hub_x);
         qtest_add_func("/best15xx/sens/1502p", test_hub_p);

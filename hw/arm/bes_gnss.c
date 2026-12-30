@@ -206,6 +206,7 @@ void bes_gnss_init(BesMachineState *bms, DeviceState *gpio, int gpio_count,
     const Ag3335Bus bus = {
         .utc = bes_gnss_utc,
         .ready = bes_gnss_ready,
+        .power_status = board->gnss.power_status,
         .stream = board->gnss.binary_nav ? AG_EXTENDED : AG_NMEA,
     };
     BesGnss *s;

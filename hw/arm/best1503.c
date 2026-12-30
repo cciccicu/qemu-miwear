@@ -509,6 +509,25 @@ static DeviceState *best15xx_cp_init(MachineState *machine, DeviceState *ap,
     return cp;
 }
 
+static void best15xx_uart(DeviceState *core, Clock *clk, Chardev *chr,
+                          uint32_t addr, int irq, DeviceState *dma, int rx)
+{
+    DeviceState *uart = qdev_new("pl011");
+
+    if (chr) {
+        qdev_prop_set_chr(uart, "chardev", chr);
+    }
+    qdev_connect_clock_in(uart, "clk", clk);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(uart), 0, addr);
+    sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0, qdev_get_gpio_in(core, irq));
+    if (dma) {
+        qdev_connect_gpio_out_named(uart, "dma-rx", 0,
+            qdev_get_gpio_in_named(dma, "dma-req", rx));
+        qemu_irq_raise(qdev_get_gpio_in_named(dma, "dma-req", rx + 1));
+    }
+}
+
 /*
  * The AP owns SENS startup. The guest reset vector points at the NOR
  * entry trampoline. No secondary image is copied into guest RAM here.
@@ -546,24 +565,10 @@ static void best1502_sens_init(MachineState *ms, DeviceState *ap,
         best15xx_timer(sens, 0x50004000, BEST1503_SLOW_TIMER_FRQ, 20, -1);
     }
     for (int i = 0; i < 2; i++) {
-        DeviceState *uart = qdev_new("pl011");
         Chardev *chr = bes_gnss_uart(BES_MACHINE(ms), i);
-        int rx = i ? 14 : 12;
 
-        if (!chr) {
-            chr = serial_hd(3 + i);
-        }
-        if (chr) {
-            qdev_prop_set_chr(uart, "chardev", chr);
-        }
-        qdev_connect_clock_in(uart, "clk", sysclk);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(uart), 0, 0x5000a000 + 0x1000 * i);
-        sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
-                           qdev_get_gpio_in(sens, i ? 44 : 13));
-        qdev_connect_gpio_out_named(uart, "dma-rx", 0,
-            qdev_get_gpio_in_named(dma, "dma-req", rx));
-        qemu_irq_raise(qdev_get_gpio_in_named(dma, "dma-req", rx + 1));
+        best15xx_uart(sens, sysclk, chr ? chr : serial_hd(3 + i),
+                      0x5000a000 + 0x1000 * i, i ? 44 : 13, dma, i ? 14 : 12);
     }
 
     for (int i = 0; i < ARRAY_SIZE(i2c_base); i++) {
@@ -792,14 +797,6 @@ static void best1503_init(MachineState *machine, BesImage *img,
     {
         static const struct {
             uint32_t base;
-            int irq;
-        } uarts[3] = {
-            { BEST1503_UART0_BASE, BEST1503_UART0_IRQ },
-            { BEST1503_UART1_BASE, BEST1503_UART1_IRQ },
-            { BEST1503_UART2_BASE, BEST1503_UART2_IRQ },
-        };
-        static const struct {
-            uint32_t base;
             uint32_t freq;
             int irq0;   /* 子定时器 1 的 NVIC 线 */
             int irq1;   /* 子定时器 2 的 NVIC 线 */
@@ -814,18 +811,6 @@ static void best1503_init(MachineState *machine, BesImage *img,
         DeviceState *nvic = armv7m;   /* armv7m 容器的 gpio-in 即 NVIC 外部中断线 */
         int i;
 
-        for (i = 0; i < 3; i++) {
-            DeviceState *uart = qdev_new("pl011");
-            Chardev *chr = serial_hd(i);
-            if (chr) {
-                qdev_prop_set_chr(uart, "chardev", chr);
-            }
-            qdev_connect_clock_in(uart, "clk", sysclk);
-            sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
-            sysbus_mmio_map(SYS_BUS_DEVICE(uart), 0, uarts[i].base);
-            sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
-                               qdev_get_gpio_in(nvic, uarts[i].irq));
-        }
         for (i = 0; i < ARRAY_SIZE(timers); i++) {
             best15xx_timer(nvic, timers[i].base, timers[i].freq,
                            timers[i].irq0, timers[i].irq1);
@@ -1101,9 +1086,8 @@ static void best1503_init(MachineState *machine, BesImage *img,
     }
     cp = best15xx_cp_init(machine, armv7m, cmu, cp_vtor, sysclk, refclk);
 
+    bes_gnss_init(bms, gpio, BES_GPIO_PINS, NULL, 0, &BES_PMU(pmu)->rtc_delta);
     if (sens_image) {
-        bes_gnss_init(bms, gpio, BES_GPIO_PINS, NULL, 0,
-                      &BES_PMU(pmu)->rtc_delta);
         best1502_sens_init(machine, armv7m, aoncmu, gpio, psc, is_1502x,
                            sysclk, refclk);
     }
@@ -1117,6 +1101,14 @@ static void best1503_init(MachineState *machine, BesImage *img,
             { BEST1503_DMA0_BASE, best15xx_audma_irq(armv7m, cp) },
             { BEST1503_DMA1_BASE, qdev_get_gpio_in(armv7m, BEST1503_DMA1_IRQ) },
         };
+        static const struct {
+            uint32_t base;
+            int irq;
+        } uarts[3] = {
+            { BEST1503_UART0_BASE, BEST1503_UART0_IRQ },
+            { BEST1503_UART1_BASE, BEST1503_UART1_IRQ },
+            { BEST1503_UART2_BASE, BEST1503_UART2_IRQ },
+        };
         DeviceState *dma[2];
         int i;
 
@@ -1127,6 +1119,15 @@ static void best1503_init(MachineState *machine, BesImage *img,
             sysbus_realize_and_unref(SYS_BUS_DEVICE(dma[i]), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(dma[i]), 0, dmas[i].base);
             sysbus_connect_irq(SYS_BUS_DEVICE(dma[i]), 0, dmas[i].irq);
+        }
+        for (i = 0; i < ARRAY_SIZE(uarts); i++) {
+            /* BEST1502 routes navigation to SENS. The single-subsystem
+             * BEST1503 uses AP UART1, GPDMA requests 10 (RX) and 11 (TX). */
+            Chardev *gnss = is_1502 ? NULL : bes_gnss_uart(bms, i);
+
+            best15xx_uart(armv7m, sysclk, gnss ? gnss : serial_hd(i),
+                          uarts[i].base, uarts[i].irq,
+                          gnss ? dma[1] : NULL, 10);
         }
         if (fc1) {
             sysbus_connect_irq(SYS_BUS_DEVICE(fc1), 0,

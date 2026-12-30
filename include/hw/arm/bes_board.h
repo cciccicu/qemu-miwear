@@ -134,6 +134,7 @@ typedef struct BesBoard {
         enum { BES_GNSS_NONE, BES_GNSS_UART, BES_GNSS_SPI } type;
         unsigned bus, enable, reset_n, cs, irq;
         bool binary_nav;
+        bool power_status;
     } gnss;
     struct {
         const char *type;

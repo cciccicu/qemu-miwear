@@ -61,6 +61,7 @@
 static const BesBoard bes_boards[] = {
     {
         .name = "p67",
+        .gnss = { BES_GNSS_UART, 1, 58, 65, .power_status = true },
         .haptic = { TYPE_SIH6889, 2, 0x6b, -1 },
         .desc = "Xiaomi Smart Band 10 Pro",
         .chip = "best1503",

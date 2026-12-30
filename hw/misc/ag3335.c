@@ -230,7 +230,9 @@ static void ag_tick(void *opaque)
     if (g->starting) {
         g->starting = false;
         g->starts++;
-        ag_sentence(g, "PAIR011,1");
+        /* Some builds announce the completed power-on (PAIR002) rather
+         * than sending PAIR011. Both follow the physical reset delay. */
+        ag_sentence(g, g->bus.power_status ? "PAIR001,2,0" : "PAIR011,1");
     } else if (!g->pending) {
         ag_sample(g);
     }
@@ -307,16 +309,20 @@ static void ag_configure(Ag3335 *g)
 
 static void ag_submit(Ag3335 *g)
 {
-    static const char query[] = "$PAIR021*39\r\n";
+    static const char query20[] = "$PAIR020*38\r\n";
+    static const char query21[] = "$PAIR021*39\r\n";
+    bool pair20 = g->len == sizeof(query20) - 1 &&
+                  !memcmp(g->tx, query20, g->len);
+    bool pair21 = g->len == sizeof(query21) - 1 &&
+                  !memcmp(g->tx, query21, g->len);
 
-    if (g->version[0] && g->len == sizeof(query) - 1 &&
-        !memcmp(g->tx, query, g->len)) {
-        if (ag_sentence(g, "PAIR021,%s", g->version)) {
+    if (g->version[0] && (pair20 || pair21)) {
+        if (ag_sentence(g, "PAIR%03d,%s", pair20 ? 20 : 21, g->version)) {
             g->queries++;
         }
     } else {
         /*
-         * The SPI FIFO accepted bytes. Do not report a receiver-level
+         * The link accepted bytes. Do not report a receiver-level
          * acknowledgement for unimplemented PAIR commands or downloads.
          */
         g->unsupported++;

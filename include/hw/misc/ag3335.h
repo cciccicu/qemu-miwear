@@ -13,6 +13,7 @@ typedef struct Ag3335 Ag3335;
 typedef struct Ag3335Bus {
     time_t (*utc)(void *opaque);
     void (*ready)(void *opaque);
+    bool power_status;
     enum { AG_NMEA, AG_GROUP_GST, AG_EXTENDED } stream;
 } Ag3335Bus;
 
