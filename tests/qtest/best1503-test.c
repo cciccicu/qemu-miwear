@@ -49,7 +49,7 @@ static QTestState *init_board_options(const char *profile, const char *chip,
         hub = g_build_filename(dir, "vela_sensor.bin", NULL);
         g_assert_true(g_file_set_contents(hub, "SENS", 4, NULL));
     }
-    qts = qtest_initf("-M miwear,profile=%s,nand-image='%s' -kernel '%s' %s",
+    qts = qtest_initf("-M miwear,profile=%s,nand-image=\"%s\" -kernel \"%s\" %s",
                       profile, *nand, image, options);
     if (hub) {
         unlink(hub);
@@ -764,7 +764,7 @@ static void test_gnss_ap_uart(void)
     close(fd);
     g_assert_true(g_file_set_contents(file, program, sizeof(program), NULL));
     options = g_strdup_printf(
-        "-drive if=none,id=bes-gnss,format=raw,readonly=on,file='%s'", file);
+        "-drive if=none,id=bes-gnss,format=raw,readonly=on,file=\"%s\"", file);
     s = init_board_options("p67", "best1503", &nand, options);
     qtest_writel(s, AP_UART1 + 0x30, 0x301);
     qtest_writel(s, AP_UART1 + 0x2c, 0x70);

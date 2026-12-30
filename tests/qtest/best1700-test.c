@@ -107,10 +107,10 @@ static QTestState *start_best1700(const char *profile)
             g_test_skip("P62LTE_TEST_MODEM_NOR is not set");
             return NULL;
         }
-        return qtest_initf("-M miwear,profile=%s,modem-nor=%s -kernel %s",
+        return qtest_initf("-M miwear,profile=%s,modem-nor=\"%s\" -kernel \"%s\"",
                            profile, nor, kernel);
     }
-    return qtest_initf("-M miwear,profile=%s -kernel %s", profile, kernel);
+    return qtest_initf("-M miwear,profile=%s -kernel \"%s\"", profile, kernel);
 }
 
 static void assert_geometry(QTestState *qts, const char *lcdc_path,

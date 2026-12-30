@@ -48,7 +48,7 @@ static QTestState *init_profile(const char *profile, const char *extra)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(ftruncate(fd, 4 * 1024 * 1024), ==, 0);
     close(fd);
-    s = qtest_initf("-M miwear,profile=%s,sensor-nor='%s' -kernel '%s' %s",
+    s = qtest_initf("-M miwear,profile=%s,sensor-nor=\"%s\" -kernel \"%s\" %s",
                     profile, bth, ap, extra);
     unlink(bth);
     unlink(tee);
@@ -363,9 +363,8 @@ static void test_gnss_power(void)
     g_assert_cmpint(write(fd, image, sizeof(image)), ==, sizeof(image));
     close(fd);
     drive = g_strdup_printf("-drive if=none,id=bes-gnss,format=raw,"
-                            "readonly=on,file='%s'", flash);
+                            "readonly=on,file=\"%s\"", flash);
     s = init_board(drive);
-    unlink(flash);
 
     qtest_writel(s, AP_GPIO0, GNSS_CS);
     qtest_writel(s, AP_GPIO0 + 4, GNSS_CS);
@@ -420,6 +419,7 @@ static void test_gnss_power(void)
     qtest_clock_step(s, 700000000);
     check_receiver(s, true, 2, 1);
     qtest_quit(s);
+    unlink(flash);
 }
 
 #define SENS_SPILCD 0x5800a000
