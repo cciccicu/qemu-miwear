@@ -209,6 +209,8 @@ static int w1150_send(I2CSlave *dev, uint8_t data)
         break;
     case FIFO_CLEAR:
         if (data & 1) {
+            /* Discard conversions due before the clear, preserving phase. */
+            w1150_update(s);
             fifo8_reset(&s->fifo);
         }
         break;

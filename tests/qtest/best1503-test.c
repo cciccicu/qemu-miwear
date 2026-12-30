@@ -586,6 +586,7 @@ static void test_w1150(void)
     g_assert_cmphex(i2c_read_be(s, bus, 0x64, 2), ==, 256);
     g_assert_cmphex(i2c_read_be(s, bus, 0x66, 4), ==, 0xefd2efd2);
     g_assert_cmphex(i2c_read_be(s, bus, 0x64, 2), ==, 254);
+    qtest_clock_step(s, 192000); /* One unread conversion before the flush. */
     i2c_write_reg(s, bus, 0x68, 1);
     g_assert_cmphex(i2c_read_be(s, bus, 0x64, 2), ==, 0);
     i2c_write_reg(s, bus, 0x60, 0x22);
