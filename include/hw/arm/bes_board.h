@@ -267,10 +267,12 @@ DeviceState *bes_sensor_dma(BesMachineState *bms, DeviceState *sens,
 void bes_board_sensor_spi(BesMachineState *bms, unsigned index,
                           DeviceState *gpio, DeviceState *spi);
 void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus);
-/* Touch and NFC signals can terminate on either the SoC or the PMU. */
-void bes_board_panel_devices(BesMachineState *bms, I2CBus **i2c_bus,
-                           DeviceState *gpio, DeviceState *lcdc, int gpio_count,
-                           DeviceState *pmu, int pmu_base);
+void bes_board_ap_devices(BesMachineState *bms, I2CBus **i2c, DeviceState *gpio,
+                          DeviceState *lcdc, int gpio_count,
+                          DeviceState *pmu, int pmu_base);
+
+/* Register only the inputs and observations wired by the SoC. */
+void bes_register_inputs(BesMachineState *bms);
 
 /* the board's push buttons as a gpio-keys device, NULL if it has none */
 DeviceState *bes_board_create_keys(const BesBoard *board);

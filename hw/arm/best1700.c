@@ -1260,8 +1260,8 @@ static void best1700_init(MachineState *machine, BesImage *img,
     /* 板上的触摸控制器：报点坐标系 = 面板尺寸，中断脚接 GPIO */
     DeviceState *lcdc = board->panel_width ? qdev_new(TYPE_BES_LCDC) : NULL;
 
-    bes_board_panel_devices(bms, ap_i2c_bus, gpio, lcdc,
-                           BEST1700_PMU_GPIO_FIRST, NULL, 0);
+    bes_board_ap_devices(bms, ap_i2c_bus, gpio, lcdc,
+                         BEST1700_PMU_GPIO_FIRST, NULL, 0);
 
     /* ---- 显示：LCDC + DSI0（见宏注释），面板尺寸来自板级 profile ---- */
     if (lcdc) {

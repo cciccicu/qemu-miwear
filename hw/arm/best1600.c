@@ -390,7 +390,7 @@ static void best1600_init(MachineState *ms, BesImage *img, const BesBoard *board
         bes_board_sensor_i2c(BES_MACHINE(ms), i, sens_i2c[i]);
     }
     bes_m55_keys(board, gpio, ispi, 82, 142);
-    bes_board_panel_devices(BES_MACHINE(ms), i2c, gpio, lcdc, 80, ispi, 82);
+    bes_board_ap_devices(BES_MACHINE(ms), i2c, gpio, lcdc, 80, ispi, 82);
     bes_gnss_init(BES_MACHINE(ms), gpio, 80, ispi, 82,
                   &BES_ISPI(ispi)->rtc_delta);
     if (board->imu.type || board->gnss.type == BES_GNSS_SPI) {

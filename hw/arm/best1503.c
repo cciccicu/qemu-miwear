@@ -387,6 +387,18 @@ static void best1502x_btc_running(void *opaque, int line, int level)
  * Separate NVIC, SysTick and reset vectors, shared SRAM and PSRAM.
  * The AP writes SP and the Thumb entry before releasing each core.
  */
+typedef enum Best15xxCore {
+    BEST15XX_AP,
+    BEST15XX_CP,
+    BEST15XX_SENS,
+} Best15xxCore;
+
+static const char *const core_names[] = {
+    [BEST15XX_AP] = "armv7m",
+    [BEST15XX_CP] = "cp",
+    [BEST15XX_SENS] = "sens",
+};
+
 typedef struct Best15xxPeer {
     ARMCPU *cpu;
     MemoryRegion bus;
@@ -411,22 +423,22 @@ static void best15xx_run(void *opaque, int line, int level)
     }
 }
 
-static DeviceState *best15xx_m33(MachineState *ms, const char *name,
+static DeviceState *best15xx_m33(MachineState *ms, Best15xxCore role,
                                  Clock *sysclk, Clock *refclk,
-                                 MemoryRegion *bus, bool secondary)
+                                 MemoryRegion *bus)
 {
     DeviceState *core = qdev_new(TYPE_ARMV7M);
 
-    object_property_add_child(OBJECT(ms), name, OBJECT(core));
+    object_property_add_child(OBJECT(ms), core_names[role], OBJECT(core));
     qdev_prop_set_uint32(core, "num-irq", BEST1503_NUM_IRQ);
     qdev_prop_set_uint8(core, "num-prio-bits", BEST1503_NUM_PRIO_BITS);
     qdev_prop_set_string(core, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m33"));
     /* 1502 maps SENS NOR at 0x22000000, inside the bit-band alias. */
-    qdev_prop_set_bit(core, "enable-bitband", !g_str_equal(name, "sens"));
+    qdev_prop_set_bit(core, "enable-bitband", role != BEST15XX_SENS);
     /* Eight MPU regions on hardware. The firmware checks MPU_TYPE. */
     qdev_prop_set_uint32(core, "mpu-ns-regions", 8);
     qdev_prop_set_uint32(core, "mpu-s-regions", 8);
-    qdev_prop_set_bit(core, "start-powered-off", secondary);
+    qdev_prop_set_bit(core, "start-powered-off", role != BEST15XX_AP);
     qdev_connect_clock_in(core, "cpuclk", sysclk);
     qdev_connect_clock_in(core, "refclk", refclk);
     object_property_set_link(OBJECT(core), "memory", OBJECT(bus), &error_fatal);
@@ -434,7 +446,7 @@ static DeviceState *best15xx_m33(MachineState *ms, const char *name,
     return core;
 }
 
-static DeviceState *best15xx_peer(MachineState *ms, const char *name,
+static DeviceState *best15xx_peer(MachineState *ms, Best15xxCore role,
                                   DeviceState *cmu, const char *pin,
                                   const uint32_t *vtor,
                                   Clock *sysclk, Clock *refclk)
@@ -442,9 +454,9 @@ static DeviceState *best15xx_peer(MachineState *ms, const char *name,
     Best15xxPeer *peer = g_new0(Best15xxPeer, 1);
     DeviceState *core;
 
-    memory_region_init_alias(&peer->bus, NULL, name, get_system_memory(),
-                             0, 1ull << 32);
-    core = best15xx_m33(ms, name, sysclk, refclk, &peer->bus, true);
+    memory_region_init_alias(&peer->bus, NULL, core_names[role],
+                             get_system_memory(), 0, 1ull << 32);
+    core = best15xx_m33(ms, role, sysclk, refclk, &peer->bus);
     peer->cpu = ARMV7M(core)->cpu;
     peer->vtor = vtor;
     qemu_register_reset(best1503_cpu_reset, peer->cpu);
@@ -487,8 +499,8 @@ static DeviceState *best15xx_cp_init(MachineState *machine, DeviceState *ap,
                                      DeviceState *cmu, const uint32_t *vtor,
                                      Clock *sysclk, Clock *refclk)
 {
-    DeviceState *cp = best15xx_peer(machine, "cp", cmu, "cp-run", vtor,
-                                    sysclk, refclk);
+    DeviceState *cp = best15xx_peer(machine, BEST15XX_CP, cmu, "cp-run",
+                                    vtor, sysclk, refclk);
 
     /*
      * BES uses SCB->AFR[1:0] to distinguish AP (0) and CP (1).
@@ -543,8 +555,8 @@ static void best1502_sens_init(MachineState *ms, DeviceState *ap,
     static const int i2c_irq[] = { 10, 21, 42, 43 };
     const uint32_t *vtor =
         &BES_AONCMU(aon)->regs[(is_1502x ? 0xac : 0x180) / 4];
-    DeviceState *sens = best15xx_peer(ms, "sens", aon, "sens-running",
-                                      vtor, sysclk, refclk);
+    DeviceState *sens = best15xx_peer(ms, BEST15XX_SENS, aon,
+                                      "sens-running", vtor, sysclk, refclk);
     DeviceState *cmu = qdev_new(TYPE_BES_CMU);
     DeviceState *dma;
 
@@ -622,7 +634,7 @@ static void best1503_init(MachineState *machine, BesImage *img,
     clock_set_hz(refclk, BEST1503_SLOW_TIMER_FRQ);
 
     /* ---- CPU + NVIC + SysTick ---- */
-    armv7m = best15xx_m33(machine, "armv7m", sysclk, refclk, sysmem, false);
+    armv7m = best15xx_m33(machine, BEST15XX_AP, sysclk, refclk, sysmem);
     g_cpu = ARMV7M(armv7m)->cpu;
 
     /* ---- flash：bes_flash 设备持有存储后端，XIP/cached/NC 三别名共享 ----
@@ -1003,8 +1015,8 @@ static void best1503_init(MachineState *machine, BesImage *img,
                 bms->crown = ots;
             }
         }
-        bes_board_panel_devices(bms, i2c_bus, gpio, lcdc, BES_GPIO_PINS,
-                                NULL, 0);
+        bes_board_ap_devices(bms, i2c_bus, gpio, lcdc, BES_GPIO_PINS,
+                             NULL, 0);
         if (board->charger.type) {
             charger = DEVICE(i2c_slave_create_simple(i2c_bus[board->charger.bus],
                                                      board->charger.type,
