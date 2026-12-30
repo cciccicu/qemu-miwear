@@ -17,7 +17,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/i2c/i2c.h"
 #include "hw/misc/bes_ispi.h"
-#include "hw/misc/aw86225.h"
+#include "hw/misc/ram-haptic.h"
 #include "hw/misc/fs1818.h"
 #include "hw/arm/bes_board.h"
 #include "hw/arm/machines-qom.h"
@@ -1468,7 +1468,7 @@ static void bes_haptic_status(Object *obj, Visitor *v, const char *name,
     QDict *d = qdict_new();
     QObject *out = QOBJECT(d);
 
-    aw86225_status(BES_MACHINE(obj)->haptic, d);
+    ram_haptic_status(BES_MACHINE(obj)->haptic, d);
     visit_type_any(v, name, &out, errp);
     qobject_unref(out);
 }
@@ -1763,7 +1763,7 @@ void bes_board_sensor_i2c(BesMachineState *bms, unsigned index, I2CBus *bus)
             continue;
         }
         dev = bes_add_sensor(bus, chip);
-        if (object_dynamic_cast(OBJECT(dev), TYPE_AW86225)) {
+        if (object_dynamic_cast(OBJECT(dev), TYPE_RAM_HAPTIC)) {
             bes_register_haptic(bms, dev);
         } else if (object_dynamic_cast(OBJECT(dev), TYPE_AK09919C)) {
             bms->mag_input = OBJECT(dev);

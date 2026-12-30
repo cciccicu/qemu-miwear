@@ -3,7 +3,7 @@
  */
 #include "qemu/osdep.h"
 #include "hw/i2c/i2c.h"
-#include "hw/misc/aw86225.h"
+#include "hw/misc/ram-haptic.h"
 #include "t1.h"
 
 void xring_haptic_init(XRingState *s, I2CBus *bus)
@@ -13,5 +13,5 @@ void xring_haptic_init(XRingState *s, I2CBus *bus)
 
 void xring_haptic_status(XRingState *s, QDict *d)
 {
-    aw86225_status(s->haptic, d);
+    ram_haptic_status(s->haptic, d);
 }

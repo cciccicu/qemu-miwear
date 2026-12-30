@@ -6,7 +6,7 @@ config BES_BOARD
     select DPS310
     select MSPC120
     select DA9168
-    select AW86225
+    select RAM_HAPTIC
     select FS1818
 
 config BEST1503
@@ -808,7 +808,7 @@ config XRING_T1
     select AG3335
     select MSPC120
     select DA9168
-    select AW86225
+    select RAM_HAPTIC
     default y
     depends on ARM && TCG
     select ARM_V7M

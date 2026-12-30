@@ -1,5 +1,5 @@
 system_ss.add(when: 'CONFIG_AG3335', if_true: files('ag3335.c'))
-system_ss.add(when: 'CONFIG_AW86225', if_true: files('aw86225.c'))
+system_ss.add(when: 'CONFIG_RAM_HAPTIC', if_true: files('ram-haptic.c', 'aw86225.c'))
 system_ss.add(when: 'CONFIG_FS1818', if_true: files('fs1818.c'))
 system_ss.add(when: 'CONFIG_BES_IMAGE', if_true: files('bes_image.c'))
 system_ss.add(when: 'CONFIG_BES_AONCMU', if_true: files('bes_aoncmu.c'))
