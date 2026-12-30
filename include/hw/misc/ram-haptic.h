@@ -19,7 +19,9 @@ struct RamHapticState {
     uint32_t supply_mv;
     bool pointer, active;
     uint8_t addr, reg[256], ram[8192];
-    uint8_t wave, gain;
+    uint8_t wave, gain, rejected_wave;
+    const char *last_error;
+    int64_t error_us;
     uint64_t written, readback, effects, completed, errors, stopped;
     int64_t duration, start_us, elapsed_us;
 };
@@ -38,6 +40,7 @@ struct RamHapticClass {
 void ram_haptic_status(Object *obj, QDict *d);
 void ram_haptic_reset(RamHapticState *s);
 void ram_haptic_stop(RamHapticState *s);
+void ram_haptic_reject(RamHapticState *s, const char *reason, uint8_t wave);
 bool ram_haptic_play(RamHapticState *s, unsigned rate, unsigned loops,
                      unsigned wait_ns);
 

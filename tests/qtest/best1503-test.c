@@ -329,6 +329,7 @@ static void test_sih6889(void)
     g_assert_cmphex(i2c_read_be(s, bus, 0x2a, 3), ==, 0x010805);
     i2c_write_reg(s, bus, 0x04, 0);
     i2c_write_reg(s, bus, 0x34, 0x27);
+    qtest_clock_step(s, 42000);
     i2c_write_reg(s, bus, 0x10, 2); /* Past the end of the table. */
     i2c_write_reg(s, bus, 0x0f, 0x11);
     g_assert_cmphex(i2c_read_be(s, bus, 0x0e, 1), ==, 1);
@@ -360,6 +361,10 @@ static void test_sih6889(void)
     g_assert_cmpint(qdict_get_int(out, "haptic_completed"), ==, 1);
     g_assert_cmpint(qdict_get_int(out, "haptic_stopped"), ==, 1);
     g_assert_cmpint(qdict_get_int(out, "haptic_elapsed_us"), ==, 36000);
+    g_assert_cmpstr(qdict_get_str(out, "haptic_last_error"), ==, "missing-wave");
+    g_assert_cmpint(qdict_get_int(out, "haptic_rejected_wave"), ==, 2);
+    g_assert_cmpint(qdict_get_int(out, "haptic_wave"), ==, 1);
+    g_assert_cmpint(qdict_get_int(out, "haptic_error_us"), ==, 42);
     g_assert_cmpint(qdict_get_int(out, "haptic_ram_bytes"), ==, sizeof(table));
     g_assert_cmpint(qdict_get_int(out, "haptic_ram_reads"), ==, 3);
     qobject_unref(out);

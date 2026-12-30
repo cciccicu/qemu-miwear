@@ -64,7 +64,7 @@ static void aw_start(RamHapticState *s)
     case 3: /* STOP mode, including diagnostic triggers */
         return;
     default:
-        s->errors++;
+        ram_haptic_reject(s, "unsupported-mode", 0);
         return;
     }
     s->reg[AW_SYSINT] &= ~BIT(0);

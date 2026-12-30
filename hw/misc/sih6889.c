@@ -63,7 +63,7 @@ static void sih_go(RamHapticState *s, uint8_t data)
         return;
     }
     if (data & (BIT(1) | BIT(2))) {
-        s->errors++;
+        ram_haptic_reject(s, "unsupported-mode", 0);
         return;
     }
     if ((data & BIT(0)) &&

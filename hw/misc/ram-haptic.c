@@ -36,6 +36,15 @@ void ram_haptic_stop(RamHapticState *s)
     end_effect(s, true);
 }
 
+/* Keep the most recent failure independent of successful playback. */
+void ram_haptic_reject(RamHapticState *s, const char *reason, uint8_t wave)
+{
+    s->errors++;
+    s->last_error = reason;
+    s->rejected_wave = wave;
+    s->error_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
+}
+
 /*
  * Each entry is an inclusive range in waveform RAM. Repeat 15 runs
  * until STOP. The wait unit and the outer loop are chip-specific.
@@ -50,7 +59,7 @@ static int64_t duration_ns(RamHapticState *s, unsigned rate,
     for (int i = 0; i < 8; i++) {
         unsigned seq = s->reg[c->sequence + i];
         unsigned index = seq & 0x7f;
-        unsigned off, first, last, repeat;
+        unsigned off, first, last, repeat, table_end;
 
         if (seq & 0x80) {
             if (!wait_ns) {
@@ -64,13 +73,19 @@ static int64_t duration_ns(RamHapticState *s, unsigned rate,
         }
         off = base + 1 + (index - 1) * 4;
         /* The first waveform address also marks the end of the table. */
-        if (off + 3 > c->ram_mask ||
-            off + 4 > lduw_be_p(s->ram + base + 1)) {
+        if (off + 3 > c->ram_mask) {
+            ram_haptic_reject(s, "table-out-of-range", index);
+            return 0;
+        }
+        table_end = lduw_be_p(s->ram + base + 1);
+        if (off + 4 > table_end) {
+            ram_haptic_reject(s, "missing-wave", index);
             return 0;
         }
         first = lduw_be_p(s->ram + off);
         last = lduw_be_p(s->ram + off + 2);
-        if (first < off + 4 || first > last || last > c->ram_mask) {
+        if (first < table_end || first > last || last > c->ram_mask) {
+            ram_haptic_reject(s, "invalid-samples", index);
             return 0;
         }
         repeat = (s->reg[c->loop + i / 2] >> (i % 2 ? 0 : 4)) & 15;
@@ -80,6 +95,7 @@ static int64_t duration_ns(RamHapticState *s, unsigned rate,
         samples += (last - first + 1) * (repeat + 1);
     }
     if (!samples) {
+        ram_haptic_reject(s, "empty-sequence", 0);
         return 0;
     }
     if (loops == 15) {
@@ -93,11 +109,15 @@ bool ram_haptic_play(RamHapticState *s, unsigned rate, unsigned loops,
                      unsigned wait_ns)
 {
     RamHapticClass *c = RAM_HAPTIC_GET_CLASS(s);
-    int64_t ns = rate ? duration_ns(s, rate, loops, wait_ns) : 0;
+    int64_t ns;
 
     ram_haptic_stop(s);
+    if (!rate) {
+        ram_haptic_reject(s, "unsupported-rate", 0);
+        return false;
+    }
+    ns = duration_ns(s, rate, loops, wait_ns);
     if (!ns) {
-        s->errors++;
         return false;
     }
     s->active = true;
@@ -192,6 +212,8 @@ static void haptic_power_on(Object *obj, ResetType type)
     s->addr = s->wave = s->gain = 0;
     s->pointer = false;
     s->duration = 0;
+    s->last_error = NULL;
+    s->error_us = s->rejected_wave = 0;
     s->written = s->readback = s->effects = s->completed = s->errors = 0;
     s->start_us = s->elapsed_us = s->stopped = 0;
 }
@@ -244,4 +266,9 @@ void ram_haptic_status(Object *obj, QDict *d)
     qdict_put_int(d, "haptic_wave", s->wave);
     qdict_put_int(d, "haptic_gain", s->gain);
     qdict_put_int(d, "haptic_errors", s->errors);
+    if (s->last_error) {
+        qdict_put_str(d, "haptic_last_error", s->last_error);
+        qdict_put_int(d, "haptic_rejected_wave", s->rejected_wave);
+        qdict_put_int(d, "haptic_error_us", s->error_us);
+    }
 }
