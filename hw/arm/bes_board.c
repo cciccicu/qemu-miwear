@@ -316,8 +316,6 @@ static const BesBoard bes_boards[] = {
          * 从 GRAM 第 24 列开始；偏移若取 14 则窗口超出 192 列，画面右移
          * 10 像素并被截掉右侧 */
         .panel_x_offset = 24,
-        /* n66 3.1.32 programs the 1-bit image palette at 0x0B00/01. */
-        .vglite_shared_clut = true,
         .lcd_te_gpio = 65,
         /* board_tp_initialize（sub_C3AC660）：I2C 3（sub_C1689A8(3)），
          * 先探测 Zinitix @0x20（devid 须为 0xE623），再探测 CST92xx
@@ -361,7 +359,7 @@ static const BesBoard bes_boards[] = {
         .imu = { TYPE_BMI270, 0, 53, 71, 0x24 },
         .haptic = { TYPE_AW86225, 2, 0x58, -1 },
         .panel_width = 192, .panel_height = 490, .panel_x_offset = 24,
-        .vglite_shared_clut = true, .lcd_te_gpio = 65,
+        .lcd_te_gpio = 65,
         .touch = { .type = TYPE_HYNITRON_TS, .bus = 3, .addr = 0x5a,
                    .irq_gpio = 27, .reset_gpio = 28, .hyn92xx = true,
                    .part_no = 0x9220 },

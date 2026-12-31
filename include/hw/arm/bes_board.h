@@ -118,7 +118,6 @@ typedef struct BesBoard {
      * LCDC's QSPI: its DCS 0x04 ID bytes, low byte first; 0 = no DSI */
     uint32_t dsi_panel_id;
     bool icna;
-    bool vglite_shared_clut;   /* one palette for all indexed pixel depths */
 
     BesModemPins modem;         /* UWS6121 on UART1 if populated */
     BesBoardI2C touch;

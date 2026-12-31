@@ -1062,7 +1062,6 @@ static void best1503_init(MachineState *machine, BesImage *img,
     /* 2D GPU */
     {
         DeviceState *gpu = qdev_new(TYPE_VSI_VGLITE);
-        qdev_prop_set_bit(gpu, "shared-clut", board->vglite_shared_clut);
 
         object_property_set_link(OBJECT(gpu), "downstream", OBJECT(sysmem),
                                  &error_fatal);

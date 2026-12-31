@@ -84,8 +84,9 @@
  *          even-odd fill; 0x0A39 / 0x0A3A tessellation window
  *          x | y << 16, w | h << 16; 0x0A3B / 0x0A3C coordinate scale /
  *          bias; 0x0A40-0x0A45 path matrix (float, row major 2x3)
- *   CLUT: 0x0A98 (2), 0x0A9C (4), 0x0AA0 (16), 0x0B00 (256 entries),
- *          ARGB8888
+ *   CLUT (ARGB8888): revisions 0x1001 and 0x2000 use 0x0A98 (2),
+ *          0x0A9C (4), 0x0AA0 (16), 0x0B00 (256 entries). Revision
+ *          0x2002 uses 0x0B00 for all four palette sizes.
  * Path data: opcode byte padded to the coordinate size, then its
  * coordinates; END 0, CLOSE 1, MOVE 2, LINE 4, QUAD 6, CUBIC 8 (odd =
  * relative). The driver converts arcs and smooth / H / V segments before
@@ -842,12 +843,15 @@ static bool vgl_sampler_open(VsiVgliteState *s, VglSampler *sm, bool paint,
         sm->unnormalized = s->unnormalized;
     }
     if (sm->fmt.index) {
-        unsigned base = (s->shared_clut || sm->fmt.bits == 8) ? ST_CLUT256 :
+        /* GC265 rev 0x2002 packs indices low bits first, as seen in
+         * the n67 QR blit. Its CLUT layout is common to BES and XRing. */
+        bool shared_clut = s->chip_rev == 0x2002;
+        unsigned base = (shared_clut || sm->fmt.bits == 8) ? ST_CLUT256 :
                         sm->fmt.bits == 4 ? ST_CLUT16 :
                         sm->fmt.bits == 2 ? ST_CLUT4 : ST_CLUT2;
 
         sm->clut = &s->state[base];
-        sm->index_lsb_first = s->shared_clut;
+        sm->index_lsb_first = shared_clut;
     }
     if (!sm->w || !sm->h) {
         return false;
@@ -3071,7 +3075,6 @@ static const Property vgl_props[] = {
     DEFINE_PROP_UINT32("chip-date", VsiVgliteState, chip_date, 0),
     DEFINE_PROP_UINT32("eco-id", VsiVgliteState, eco_id, 0),
     DEFINE_PROP_BOOL("unnormalized", VsiVgliteState, unnormalized, false),
-    DEFINE_PROP_BOOL("shared-clut", VsiVgliteState, shared_clut, false),
     DEFINE_PROP_UINT32("render-threads", VsiVgliteState, render_threads, 0),
     DEFINE_PROP_BOOL("timing", VsiVgliteState, timing, false),
     DEFINE_PROP_UINT32("gpu-mhz", VsiVgliteState, gpu_mhz, 208),
