@@ -385,7 +385,9 @@ static void pcm_capture_set(Object *obj, Visitor *v, const char *name,
     if (!visit_type_bool(v, name, &enable, errp)) {
         return;
     }
-    if (enable && !p->capture) {
+    /* Each enable starts a distinct recording, even without an intervening
+     * disable. Disabling leaves the last recording available for export. */
+    if (enable) {
         new_window(p, p->tx.active ? p->tx.format : (WearPcmFormat) { 0 });
     }
     p->capture = enable;

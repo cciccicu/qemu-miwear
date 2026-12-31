@@ -216,15 +216,19 @@ static void test_pcm_capture(void)
     qtest_qom_set_bool(s, "/machine", "pcm-capture", true);
     qtest_writew(s, FIFO, 0x8000);
     qtest_writel(s, FIFO, 0x76543210);
-    for (int i = 0; i < 2; i++) {
-        out = machine_dict(s, "pcm-output");
-        g_assert_cmpint(qdict_get_int(out, "epoch"), ==, 1);
-        g_assert_cmpint(qdict_get_int(out, "rate"), ==, 44100);
-        g_assert_cmpint(qdict_get_int(out, "channels"), ==, 2);
-        g_assert_cmpstr(qdict_get_str(out, "pcm"), ==, "EDJUdg==");
-        qobject_unref(out);
-        qtest_qom_set_bool(s, "/machine", "pcm-capture", true);
-    }
+    out = machine_dict(s, "pcm-output");
+    g_assert_cmpint(qdict_get_int(out, "epoch"), ==, 1);
+    g_assert_cmpint(qdict_get_int(out, "rate"), ==, 44100);
+    g_assert_cmpint(qdict_get_int(out, "channels"), ==, 2);
+    g_assert_cmpstr(qdict_get_str(out, "pcm"), ==, "EDJUdg==");
+    qobject_unref(out);
+    /* A new recording must not return audio from the previous one. */
+    qtest_qom_set_bool(s, "/machine", "pcm-capture", true);
+    out = machine_dict(s, "pcm-output");
+    g_assert_cmpint(qdict_get_int(out, "epoch"), ==, 2);
+    g_assert_cmpstr(qdict_get_str(out, "pcm"), ==, "");
+    qobject_unref(out);
+    qtest_writel(s, FIFO, 0x76543210);
     /*
      * One sample per word in the 24-bit mode. A format change starts
      * another capture window. Disabling freezes that window.
@@ -234,7 +238,7 @@ static void test_pcm_capture(void)
     qtest_qom_set_bool(s, "/machine", "pcm-capture", false);
     qtest_writel(s, FIFO, 0x234567);
     out = machine_dict(s, "pcm-output");
-    g_assert_cmpint(qdict_get_int(out, "epoch"), ==, 2);
+    g_assert_cmpint(qdict_get_int(out, "epoch"), ==, 3);
     g_assert_cmpint(qdict_get_int(out, "bits"), ==, 24);
     g_assert_cmpint(qdict_get_int(out, "frame_bytes"), ==, 4);
     g_assert_cmpstr(qdict_get_str(out, "pcm"), ==, "AQCA/w==");
@@ -476,6 +480,11 @@ static void test_i2s_playback(void)
     qobject_unref(status);
     out = machine_dict(s, "speaker-output");
     g_assert_true(g_str_has_prefix(qdict_get_str(out, "pcm"), "EDJUdg"));
+    qobject_unref(out);
+    qtest_qom_set_bool(s, "/machine", "speaker-capture", true);
+    out = machine_dict(s, "speaker-output");
+    g_assert_cmpint(qdict_get_int(out, "epoch"), ==, 2);
+    g_assert_cmpstr(qdict_get_str(out, "pcm"), ==, "");
     qobject_unref(out);
 
     qtest_writel(s, i2s + 8, 0);
