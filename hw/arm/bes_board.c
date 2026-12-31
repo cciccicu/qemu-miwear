@@ -172,7 +172,7 @@ static const uint32_t bes_ocv_q66[101] = {
     4402000, 4412000, 4422000, 4432000, 4442000,
 };
 
-static const BesBoard bes_boards[] = {
+static BesBoard bes_boards[] = {
     {
         .name = "p67",
         .gnss = { BES_GNSS_UART, 1, 58, 65, .power_status = true },
@@ -187,10 +187,12 @@ static const BesBoard bes_boards[] = {
         .panel_width = 336,
         .panel_height = 480,
         .lcd_te_gpio = 47,
-        /* Zinitix ZTW662（真机日志 chip id 0xE623）。bes_ts_zinitix_setup
-         * (sub_C3F84CC) 打开 I2C 总线 5；板级配置 0x2CD0605C = {I2C 地址
-         * 0x20, 400kHz, INT pinset 0x1004C (GPIO 76), RESET 0x1404E}。 */
-        .touch = { .type = TYPE_ZINITIX_TS, .bus = 5, .addr = 0x20, .irq_gpio = 76, .reset_gpio = 78 },
+        /* P67 Hynitron variant. Firmware info from the panel
+         * header in hyn_firmware_p67.bin at 0x7f54. */
+        .touch = { .type = TYPE_HYNITRON_TS, .bus = 5, .addr = 0x5a,
+                   .irq_gpio = 76, .reset_gpio = 78, .part_no = 0x9217,
+                   .project_id = 0x521e, .tx = 6, .rx = 8,
+                   .fw_version = 0x01020004, .fw_checksum = 0x73891456 },
         /* bes sn110 驱动 nfc_driver_p67_initialize（sub_C713784）：I2C
          * 总线 6、地址 0x28、400kHz，VEN=69、中断(数据就绪)=77。 */
         .nfc = { TYPE_NCI_NFCC, 6, 0x28, 77 },
@@ -219,6 +221,22 @@ static const BesBoard bes_boards[] = {
             .pmu_ac_on = true,
         },
         /* 无实体按键 */
+    },
+    {
+        .name = "p67gl", .desc = "Xiaomi Smart Band 10 Pro (P67GL)",
+        .product = "miwear.watch.p67gl", .wiring = "p67",
+    },
+    {
+        .name = "p67gln", .desc = "Xiaomi Smart Band 10 Pro (P67GLN)",
+        .product = "miwear.watch.p67gln", .wiring = "p67",
+    },
+    {
+        .name = "p67glt", .desc = "Xiaomi Smart Band 10 Pro (P67GLT)",
+        .product = "miwear.watch.p67glt", .wiring = "p67",
+    },
+    {
+        .name = "p67tc", .desc = "Xiaomi Smart Band 10 Pro (P67TC)",
+        .product = "miwear.watch.p67tc", .wiring = "p67",
     },
     {
         .name = "q66",
@@ -298,6 +316,34 @@ static const BesBoard bes_boards[] = {
             .plug_gpio = 83, .plug_active_low = true,
             .pmu_ac_on = true,
         },
+    },
+    {
+        .name = "q66gl", .desc = "Xiaomi Smart Band 11 (Q66GL)",
+        .product = "miwear.watch.q66gl", .wiring = "q66",
+    },
+    {
+        .name = "q66gln", .desc = "Xiaomi Smart Band 11 (Q66GLN)",
+        .product = "miwear.watch.q66gln", .wiring = "q66nfc",
+    },
+    {
+        .name = "q66glt", .desc = "Xiaomi Smart Band 11 (Q66GLT)",
+        .product = "miwear.watch.q66glt", .wiring = "q66nfc",
+    },
+    {
+        .name = "q66glu", .desc = "Xiaomi Smart Band 11 (Q66GLU)",
+        .product = "miwear.watch.q66glu", .wiring = "q66nfc",
+    },
+    {
+        .name = "q66tc", .desc = "Xiaomi Smart Band 11 (Q66TC)",
+        .product = "miwear.watch.q66tc", .wiring = "q66nfc",
+    },
+    {
+        .name = "q66u", .desc = "Xiaomi Smart Band 11 (Q66U)",
+        .product = "miwear.watch.q66u", .wiring = "q66nfc",
+    },
+    {
+        .name = "q66ys", .desc = "Xiaomi Smart Band 11 (Q66YS)",
+        .product = "miwear.watch.q66ys", .wiring = "q66nfc",
     },
     {
         .name = "n66",
@@ -380,6 +426,18 @@ static const BesBoard bes_boards[] = {
         },
     },
     {
+        .name = "n66gl", .desc = "Xiaomi Smart Band 9 (N66GL)",
+        .product = "miwear.watch.n66gl", .wiring = "n66",
+    },
+    {
+        .name = "n66gln", .desc = "Xiaomi Smart Band 9 (N66GLN)",
+        .product = "miwear.watch.n66gln", .wiring = "n66nfc",
+    },
+    {
+        .name = "n66tc", .desc = "Xiaomi Smart Band 9 (N66TC)",
+        .product = "miwear.watch.n66tc", .wiring = "n66nfc",
+    },
+    {
         .name = "o66",
         .desc = "Xiaomi Smart Band 10",
         .chip = "best1503",
@@ -443,6 +501,34 @@ static const BesBoard bes_boards[] = {
             .vbat_ch = 2, .vbat_ratio = 7000,
             .pmu_ac_on = true,
         },
+    },
+    {
+        .name = "o66gl", .desc = "Xiaomi Smart Band 10 (O66GL)",
+        .product = "miwear.watch.o66gl", .wiring = "o66",
+    },
+    {
+        .name = "o66glt", .desc = "Xiaomi Smart Band 10 (O66GLT)",
+        .product = "miwear.watch.o66glt", .wiring = "o66",
+    },
+    {
+        .name = "o66glp", .desc = "Xiaomi Smart Band 10 (O66GLP)",
+        .product = "miwear.watch.o66glp", .wiring = "o66",
+    },
+    {
+        .name = "o66gln", .desc = "Xiaomi Smart Band 10 (O66GLN)",
+        .product = "miwear.watch.o66gln", .wiring = "o66nfc",
+    },
+    {
+        .name = "o66tc", .desc = "Xiaomi Smart Band 10 (O66TC)",
+        .product = "miwear.watch.o66tc", .wiring = "o66nfc",
+    },
+    {
+        .name = "o6610", .desc = "Xiaomi Smart Band 10 (O6610)",
+        .product = "miwear.watch.o6610", .wiring = "o66nfc",
+    },
+    {
+        .name = "o66lj", .desc = "Xiaomi Smart Band 10 (O66LJ)",
+        .product = "miwear.watch.o66lj", .wiring = "o66nfc",
     },
     {
         .name = "n67",
@@ -556,6 +642,10 @@ static const BesBoard bes_boards[] = {
         .keys = { { "home", Q_KEY_CODE_HOME, 82, false } },
     },
     {
+        .name = "o65w", .desc = "REDMI Watch 5 Global",
+        .product = "miwear.watch.o65w", .wiring = "o65",
+    },
+    {
         .name = "p65",
         .desc = "REDMI Watch 6",
         .chip = "best1502p",
@@ -666,10 +756,17 @@ static const BesBoard bes_boards[] = {
         },
     },
     {
+        .name = "p65gln", .desc = "REDMI Watch 6 Global (P65GLN)",
+        .product = "miwear.watch.p65gln", .wiring = "p65gl",
+    },
+    {
         .name = "q65",
         .desc = "REDMI Watch 7",
         .chip = "best1502p",
         .product = "miwear.watch.q65",
+        /* 4.100.121 board_id_get_adc: GPIO 41 is bit 4. With GPADC5
+         * below 100 mV, code 16 is M2611W1; code 0 selects M2612W1. */
+        .id_gpio = 41,
         .panel_width = 432,
         .panel_height = 514,
         .panel_x_offset = 24,
@@ -702,6 +799,10 @@ static const BesBoard bes_boards[] = {
             { "home", Q_KEY_CODE_HOME, 59, true },
             { "down", Q_KEY_CODE_PGDN, 83, false },
         },
+    },
+    {
+        .name = "q65gl", .desc = "REDMI Watch 7 Global",
+        .product = "miwear.watch.q65gl", .wiring = "q65",
     },
     /* S3/S4. N62 AP+0x311a64 and O62 AP+0x3b153e: NCI at I2C0,
      * IRQ 59, VEN in the PMU bank. SN100/110/220 revisions from the
@@ -912,33 +1013,7 @@ static const BesBoard bes_boards[] = {
     },
     {
         .name = "o62gl", .desc = "Xiaomi Watch S4 Global",
-        .chip = "best1600", .product = "mijia.watch.o62gl",
-        .gnss = { BES_GNSS_SPI, 0, 98, 98, 13, 3, true },
-        .panel_width = 466, .panel_height = 466, .panel_x_offset = 0,
-        .lcd_te_gpio = 47, .icna = true,
-        .nfc = { TYPE_NCI_NFCC, 0, 0x28, 59 }, .nfc_ven_gpio = 104,
-        .nfc_rom_version = 3, .nfc_fw_version = 0x14c1,
-        .haptic = { TYPE_AW86225, 0, 0x58, -1 },
-        .light = { "ltr308", 1, 0x53, -1 },
-        .gauge = { TYPE_CW2215, 0, 0x64, -1 },
-        .imu = { .type = TYPE_BMI270, .bus = 0, .irq_gpio = 12 },
-        .optical = SENS_GH3020,
-        .sensor_i2c = {
-            { TYPE_AK09919C, 1, 0x0e, -1 },
-            { TYPE_MSPC120, 1, 0x64, -1 },
-        },
-        .battery = { .pmu_ac_on = true },
-        .gpadc_mv = { 900, 450, 900, 900, 250, 450, 450 },
-        .keys = {
-            { "home", Q_KEY_CODE_HOME, 117, true },
-            { "down", Q_KEY_CODE_PGDN, 118, true },
-        },
-        .touch = {
-            .type = TYPE_HYNITRON_TS, .bus = 1, .addr = 0x5a,
-            .irq_gpio = 36, .reset_gpio = 137, .part_no = 0x9220,
-            .project_id = 0x320a, .tx = 9, .rx = 9,
-            .fw_version = 0x01080000, .fw_checksum = 0xa58da5a6,
-        },
+        .product = "mijia.watch.o62gl", .wiring = "o62",
     },
     {
         .name = "o62lte", .desc = "Xiaomi Watch S4 eSIM",
@@ -1010,6 +1085,10 @@ static const BesBoard bes_boards[] = {
         },
     },
     {
+        .name = "o63w", .desc = "Xiaomi Watch S4 41mm Global",
+        .product = "miwear.watch.o63w", .wiring = "o63",
+    },
+    {
         .name = "q63",
         .haptic = { TYPE_SIH6889, 1, 0x6b, -1 },
         /* BTH 0x0c0880c2: HX3510M on I2C3, ID 35:22, interrupt P5_5. */
@@ -1078,6 +1157,10 @@ static const BesBoard bes_boards[] = {
         },
     },
     {
+        .name = "q63gl", .desc = "Xiaomi Watch S5 41mm Global",
+        .product = "miwear.watch.q63gl", .wiring = "q63",
+    },
+    {
         .name = "q64gl",
         .desc = "Xiaomi Watch Q64 (Q64GL)",
         .chip = "best1700",
@@ -1109,7 +1192,7 @@ static const BesBoard bes_boards[] = {
         .product = "miwear.watch.p62",
         .panel_width = 480,
         .panel_height = 480,
-        .dsi_panel_id = 0x200135,
+        .dsi_panel_id = 0x200142,
         .lcd_te_gpio = 84,
         .touch = { .type = TYPE_HYNITRON_TS, .bus = 1, .addr = 0x5A,
                    .irq_gpio = 86, .reset_gpio = 47, .part_no = 0x9217 },
@@ -1145,12 +1228,16 @@ static const BesBoard bes_boards[] = {
         },
     },
     {
+        .name = "p62g", .desc = "Xiaomi Watch S5 46mm Global",
+        .product = "miwear.watch.p62g", .wiring = "p62",
+    },
+    {
         .name = "p62lte",
         .desc = "Xiaomi Watch S5 46mm eSIM",
         .chip = "best1700",
         .product = "miwear.watch.p62lte",
         .panel_width = 480, .panel_height = 480,
-        .dsi_panel_id = 0x200135, .lcd_te_gpio = 84,
+        .dsi_panel_id = 0x200142, .lcd_te_gpio = 84,
         /* 4.113.071: modem_en and modem_pbint GPIOs 0x6c and 0x50. */
         .modem = { .enable = 108, .pbint = 80 },
         .touch = { .type = TYPE_HYNITRON_TS, .bus = 1, .addr = 0x5a,
@@ -1210,6 +1297,44 @@ static const BesBoard bes_boards[] = {
         },
     },
 };
+
+/*
+ * Regional products can share a complete wiring description. Expand them
+ * once when registering the machine class. Keep their own product strings
+ * for AP selection and their own names for explicit profiles and reporting.
+ */
+static void bes_init_regional_products(void)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(bes_boards); i++) {
+        BesBoard *board = &bes_boards[i];
+
+        if (!board->wiring) {
+            continue;
+        }
+        const BesBoard product = *board;
+        const BesBoard *base = NULL;
+
+        for (size_t j = 0; j < ARRAY_SIZE(bes_boards); j++) {
+            if (g_str_equal(product.wiring, bes_boards[j].name)) {
+                base = &bes_boards[j];
+                break;
+            }
+        }
+        if (!base || base->wiring || !base->chip) {
+            error_report("invalid wiring '%s' for BES product '%s'",
+                         product.wiring, product.name);
+            exit(EXIT_FAILURE);
+        }
+        *board = *base;
+        board->wiring = product.wiring;
+        board->name = product.name;
+        board->desc = product.desc;
+        board->product = product.product;
+        /* Identity straps belong to the product, not the shared wiring.
+         * An unspecified strap leaves the input at its default low level. */
+        board->id_gpio = product.id_gpio;
+    }
+}
 
 static GSList *bes_socs;
 
@@ -1658,6 +1783,7 @@ static void bes_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
+    bes_init_regional_products();
     mc->init = bes_machine_init;
     mc->reset = bes_machine_reset;
     mc->ignore_memory_transaction_failures = true;

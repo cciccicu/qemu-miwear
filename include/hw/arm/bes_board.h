@@ -170,6 +170,9 @@ typedef struct BesBoard {
     uint32_t gpadc_mv[8];
 
     BesBoardBattery battery;
+
+    /* Complete hardware profile to share, for product-only entries. */
+    const char *wiring;
 } BesBoard;
 
 /* a chip: builds the SoC around the firmware and the board's devices */
