@@ -25,6 +25,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(Best1700BthRomState, BEST1700_BTHROM)
 /* Table identifiers, not silicon metal IDs. */
 #define BEST1700_ROM_P62_4  4
 #define BEST1700_ROM_P62_3  5
+#define BEST1700_ROM_P62_3_EARLY  6
 
 struct Best1700BthRomState {
     SysBusDevice parent_obj;

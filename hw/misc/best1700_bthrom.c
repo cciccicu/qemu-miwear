@@ -321,6 +321,7 @@ static const RomEntry *bthrom_entries_for_rev(uint32_t rom_rev, size_t *count)
     case 3:
         *count = ARRAY_SIZE(rom_entries_v3);
         return rom_entries_v3;
+    case BEST1700_ROM_P62_3_EARLY:
     case BEST1700_ROM_P62_3:
     default:
         *count = ARRAY_SIZE(rom_entries);
@@ -342,12 +343,13 @@ static const RomEntry *bthrom_entries(const Best1700BthRomState *s,
  */
 static uint32_t bthrom_addr(uint32_t rev, const RomEntry *e)
 {
-    if (rev == BEST1700_ROM_P62_3) {
+    if (rev == BEST1700_ROM_P62_3 || rev == BEST1700_ROM_P62_3_EARLY) {
         /* 3.112.036 links against the Q63 family of ROM routines. Its
          * reset code calls memcpy at 0x03000530, and the tick counter
          * takes the old address of hal_sys_timer_systick_hz. Bind only
          * the observed veneers. No blanket stubs in the gaps. */
         uint32_t a = e->addr;
+        uint32_t delta = rev == BEST1700_ROM_P62_3_EARLY ? 0x50 : 0;
 
         if (a == 0x03000504 || a == 0x030016f8 || a == 0x03001834 ||
             a == 0x03002a94 || a == 0x0300489a || a == 0x03005e08) {
@@ -359,10 +361,12 @@ static uint32_t bthrom_addr(uint32_t rev, const RomEntry *e)
         if (a < 0x030042cc) {
             return a - 0x30;
         }
+        /* All eleven veneers in this region have moved together.
+         * Keep unknown ROM calls unmapped. */
         if (a < 0x030048c8) {
-            return a - 0x40;
+            return a - 0x40 + delta;
         }
-        return a < 0x03005b10 ? a - 0x54 : a - 0xdc;
+        return a - (a < 0x03005b10 ? 0x54 : 0xdc) + delta;
     }
     if (rev != BEST1700_ROM_P62_4 || e->addr < 0x03002d72) {
         return e->addr;

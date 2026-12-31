@@ -585,6 +585,8 @@ static uint32_t best1700_bth_rom_rev(const char *image, gsize len)
 {
     /* P62 and P62 LTE permute the veneer order. Identify the API by
      * its timer, delay and conversion targets, not the first veneer. */
+    const unsigned int timers_3 = 8 | 16 | 32;
+    const unsigned int early_calibration = 64 | 128;
     unsigned int signature = 0;
     gsize i;
 
@@ -602,6 +604,12 @@ static uint32_t best1700_bth_rom_rev(const char *image, gsize len)
         case 0x03003174:
             signature |= 4;
             break;
+        case 0x03005b90: /* slow_timer_calib, earlier P62 BTH ROM */
+            signature |= 64;
+            break;
+        case 0x03005bfc: /* delay_us2 */
+            signature |= 128;
+            break;
         case 0x03000530: /* memcpy */
             signature |= 8;
             break;
@@ -615,9 +623,14 @@ static uint32_t best1700_bth_rom_rev(const char *image, gsize len)
         if ((signature & 7) == 7) {
             return BEST1700_ROM_P62_4;
         }
-        if ((signature & 56) == 56) {
-            return BEST1700_ROM_P62_3;
+    }
+    /* The two P62 3.x layouts have identical libc and timer veneers.
+     * The two later sections can appear anywhere in the image. */
+    if ((signature & timers_3) == timers_3) {
+        if ((signature & early_calibration) == early_calibration) {
+            return BEST1700_ROM_P62_3_EARLY;
         }
+        return BEST1700_ROM_P62_3;
     }
     if (len >= 0x838 && ldl_le_p(image + 0x830) == 0xF000F85F) {
         uint32_t target = ldl_le_p(image + 0x834) & ~1u;
