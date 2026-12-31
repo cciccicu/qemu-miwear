@@ -131,7 +131,8 @@ typedef struct XRingIMU {
     uint32_t tail_time;
     uint64_t reads, writes, samples, drained;
     uint8_t fifo[2048];
-    unsigned head, used, packet;
+    unsigned head, used, records;
+    int64_t next_acc, next_gyr;
     int32_t gravity[3]; /* mg */
     int32_t omega[3];   /* millidegrees per second */
     uint64_t gyro_samples, gyro_data_reads;

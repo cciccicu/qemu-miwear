@@ -15,6 +15,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/ssi/ssi.h"
 #include "hw/sensor/bmi270.h"
+#include "hw/sensor/bmi270-fifo.h"
 #include "migration/vmstate.h"
 #include "trace.h"
 
@@ -133,15 +134,8 @@ static uint32_t bmi270_time(BMI270State *s)
 
 static unsigned bmi270_frame_size(BMI270State *s)
 {
-    uint8_t header = fifo8_peek(&s->fifo);
-
-    if (!(s->regs[FIFO_CONFIG1] & 0x10)) {
-        return 6;
-    }
-    if (header == 0x48) {
-        return 5;
-    }
-    return (header & 0x0c) == 0x0c ? 13 : 7;
+    return bmi270_fifo_size(s->regs[FIFO_CONFIG1], s->regs[PWR_CTRL],
+                            fifo8_peek(&s->fifo));
 }
 
 static void bmi270_queue(BMI270State *s, bool accel, bool gyro)
@@ -155,6 +149,12 @@ static void bmi270_queue(BMI270State *s, bool accel, bool gyro)
     gyro &= (r[FIFO_CONFIG1] & 0x80) != 0;
     if (!accel && !gyro) {
         return;
+    }
+    if (!(r[FIFO_CONFIG1] & BIT(4))) {
+        unsigned axes = bmi270_fifo_axes(r[FIFO_CONFIG1], r[PWR_CTRL]);
+
+        accel = axes & BIT(6);
+        gyro = axes & BIT(7);
     }
     selected = (accel ? ACC_FLAGS : 0) | (gyro ? GYR_FLAGS : 0);
     if (s->pending & selected) {
@@ -340,8 +340,9 @@ static void bmi270_write(BMI270State *s, uint8_t reg, uint8_t data)
         flags = BIT(reg - ACC_CONF);
     } else if (reg == FIFO_DOWNS) {
         flags = (delta & 0xf0 ? 1 : 0) | (delta & 0x0f ? 4 : 0);
-    } else if (reg == FIFO_CONFIG1 && (delta & 0x10)) {
+    } else if (bmi270_fifo_reconfigured(r[FIFO_CONFIG1], reg, delta)) {
         fifo8_reset(&s->fifo);
+        s->partial = 0;
     }
     s->changed = (s->changed | flags) & active;
     s->pending = (s->pending | ~before | flags) & active;

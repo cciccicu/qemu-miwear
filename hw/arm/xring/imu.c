@@ -9,6 +9,8 @@
 #include "qapi/qapi-builtin-visit.h"
 #include "qapi/visitor.h"
 #include "t1.h"
+#include "hw/sensor/bmi270-fifo.h"
+#include "hw/sensor/icm42607p-regs.h"
 
 #define ICM_INT1 48
 #define BMI_INT_GPIO 48
@@ -16,14 +18,13 @@
 
 static void fifo_clear(XRingIMU *m)
 {
-    m->head = m->used = m->packet = m->partial = 0;
+    m->head = m->used = m->records = m->partial = 0;
     m->skipped = 0;
     m->skip_header = false;
 }
 
 static void fifo_append(XRingIMU *m, const uint8_t *packet, unsigned bytes)
 {
-    m->packet = bytes;
     if (m->used + bytes > sizeof(m->fifo)) {
         m->dropped++;
         return;
@@ -33,17 +34,28 @@ static void fifo_append(XRingIMU *m, const uint8_t *packet, unsigned bytes)
     }
 }
 
-static uint8_t fifo_pop(XRingIMU *m)
+static void icm_pop(XRingIMU *m, unsigned len)
 {
+    m->head = (m->head + len) % sizeof(m->fifo);
+    m->used -= len;
+    m->records--;
+    m->partial = 0;
+}
+
+static uint8_t icm_fifo_byte(XRingIMU *m)
+{
+    unsigned len;
     uint8_t byte;
 
     if (!m->used) {
-        return 0;
+        return (m->bank[FIFO_CONFIG6] & BIT(4)) ? 0 : HEADER_EMPTY;
     }
-    byte = m->fifo[m->head++];
-    m->head %= sizeof(m->fifo);
-    m->used--;
-    m->drained++;
+    len = icm_packet_size(m->fifo[m->head]);
+    byte = m->fifo[(m->head + m->partial++) % sizeof(m->fifo)];
+    if (m->partial == len) {
+        icm_pop(m, len);
+        m->drained += len;
+    }
     return byte;
 }
 
@@ -72,69 +84,55 @@ static void gyro_sample(XRingIMU *m, uint8_t *data, unsigned fs, bool big)
 
 static unsigned icm_count(XRingIMU *m)
 {
-    if ((m->regs[0x35] & BIT(6)) && m->packet) {
-        return m->used / m->packet;
-    }
-    return m->used;
+    return m->regs[INTF_CONFIG0] & COUNT_RECORDS ? m->records : m->used;
 }
 
 static void icm_sample(XRingState *s)
 {
     XRingIMU *m = &s->sensor.imu;
     uint8_t *r = m->regs;
-    bool accel = (r[0x1f] & 3) >= 2;
-    bool gyro = (r[0x1f] & 12) == 12;
-    bool big = r[0x35] & BIT(4);
-    int scale = 2048 << ((r[0x21] >> 5) & 3);
-    unsigned watermark = r[0x29] | ((r[0x2a] & 15) << 8);
-    uint8_t data[16] = { 0 };
-    unsigned size = 1;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    bool accel = m->next_acc <= now, gyro = m->next_gyr <= now;
+    bool big = r[INTF_CONFIG0] & DATA_BE;
+    unsigned watermark = r[FIFO_CONFIG2] | ((r[FIFO_CONFIG3] & 15) << 8);
+    uint8_t data[20] = { 0 };
+    unsigned size;
 
     if (accel) {
-        for (int i = 0; i < 3; i++) {
-            imu_store(r + 11 + i * 2, m->gravity[i] * scale / 1000, big);
-        }
+        uint8_t cfg = r[ACCEL_CONFIG0];
+
+        icm_convert(r + ACCEL_DATA, m->gravity, 16000 >> ((cfg >> 5) & 3), big);
+        m->next_acc = icm_next(cfg, true, 15, now);
+        m->samples++;
     }
     if (gyro) {
-        gyro_sample(m, r + 17, (r[0x20] >> 5) & 3, big);
+        uint8_t cfg = r[GYRO_CONFIG0];
+
+        icm_convert(r + GYRO_DATA, m->omega, 2000000 >> ((cfg >> 5) & 3), big);
+        m->next_gyr = icm_next(cfg, true, 12, now);
+        m->gyro_samples++;
     }
-    r[0x39] = 1;
-    m->samples++;
-    if (r[0x28] & 1) {
+    r[INT_STATUS_DRDY] = 1;
+    size = icm_packet(r, m->bank, accel, gyro, now, data);
+    if (!size) {
         return;
     }
-    if (accel) {
-        data[0] |= BIT(6);
-        memcpy(data + size, r + 11, 6);
-        size += 6;
-    }
-    if (gyro) {
-        data[0] |= BIT(5);
-        memcpy(data + size, r + 17, 6);
-        size += 6;
-    }
-    size++; /* Temperature delta from 25 C */
-    if (accel && gyro) {
-        data[0] |= BIT(3);
-        uint16_t stamp = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
-        if (big) {
-            stw_be_p(data + size, stamp);
-        } else {
-            stw_le_p(data + size, stamp);
+    while (m->used + size > sizeof(m->fifo)) {
+        m->dropped++;
+        r[INT_STATUS] |= IRQ_FULL;
+        if (r[FIFO_CONFIG1] & FIFO_STOP_ON_FULL) {
+            goto irq;
         }
-        size += 2;
-    }
-    if (m->packet && size != m->packet) {
-        fifo_clear(m);
+        icm_pop(m, icm_packet_size(m->fifo[m->head]));
     }
     fifo_append(m, data, size);
-    if (watermark && icm_count(m) >= watermark) {
-        r[0x3a] |= BIT(2);
+    m->records++;
+    if (watermark && (icm_count(m) == watermark ||
+        ((m->bank[FIFO_CONFIG5] & FIFO_GE) && icm_count(m) > watermark))) {
+        r[INT_STATUS] |= IRQ_THRESHOLD;
     }
-    if (m->used == sizeof(m->fifo)) {
-        r[0x3a] |= BIT(1);
-    }
-    if (r[0x2b] & r[0x3a] & 6) {
+irq:
+    if (r[INT_SOURCE0] & r[INT_STATUS] & (IRQ_THRESHOLD | IRQ_FULL)) {
         xring_gpio_set(s, ICM_INT1, true);
     }
 }
@@ -218,15 +216,7 @@ static void bmi_config_write(XRingIMU *m, unsigned addr, uint8_t val)
 
 static unsigned bmi_frame_size(const XRingIMU *m)
 {
-    uint8_t header = m->fifo[m->head];
-
-    if (!(m->regs[0x49] & BIT(4))) {
-        return m->packet;
-    }
-    if (header == 0x48) {
-        return 5;
-    }
-    return (header & 0x0c) == 0x0c ? 13 : 7;
+    return bmi270_fifo_size(m->regs[0x49], m->regs[0x7d], m->fifo[m->head]);
 }
 
 static void bmi_lost_sample(XRingIMU *m)
@@ -330,8 +320,8 @@ static void bmi_sample(XRingState *s)
         for (int i = 0; i < 3; i++) {
             imu_store(r + 0x0c + i * 2, m->gravity[i] * scale / 1000, false);
         }
+        m->samples++;
     }
-    m->samples++;
     if (gyro) {
         gyro_sample(m, r + 0x12, MIN(r[0x43] & 7, 4), false);
         r[3] |= BIT(6);
@@ -343,8 +333,10 @@ static void bmi_sample(XRingState *s)
     }
     if (!size && (fifo_gyr || fifo_acc)) {
         /* Headerless mode uses fixed-size samples. */
-        fifo_gyr = g && (r[0x49] & BIT(7));
-        fifo_acc = a && (r[0x49] & BIT(6));
+        unsigned axes = bmi270_fifo_axes(r[0x49], r[0x7d]);
+
+        fifo_gyr = axes & BIT(7);
+        fifo_acc = axes & BIT(6);
     }
     if (fifo_gyr) {
         if (size) {
@@ -472,26 +464,18 @@ static void imu_schedule(XRingState *s)
 {
     XRingIMU *m = &s->sensor.imu;
     QEMUTimer *timer = &s->sensor.sample;
-    uint8_t *r = m->regs;
-    uint8_t rate = 0xff;
-    int64_t period = 0;
+    int64_t due;
 
     if (s->board->bmi270) {
-        period = bmi_period(r);
+        int64_t period = bmi_period(m->regs);
+
+        due = period ? qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + period
+                     : INT64_MAX;
     } else {
-        if ((r[0x1f] & 3) >= 2) {
-            rate = r[0x21] & 15;
-        }
-        if ((r[0x1f] & 12) == 12) {
-            rate = MIN(rate, r[0x20] & 15);
-        }
-        if (rate >= 5 && rate <= 15) {
-            /* Starting at 1600 Hz, one binary divider per ODR setting. */
-            period = 625000LL << (rate - 5);
-        }
+        due = MIN(m->next_acc, m->next_gyr);
     }
-    if (period) {
-        timer_mod(timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + period);
+    if (due != INT64_MAX) {
+        timer_mod(timer, due);
     } else {
         timer_del(timer);
         if (!s->board->bmi270) {
@@ -591,6 +575,9 @@ static void icm_reset(XRingIMU *m)
 {
     fifo_clear(m);
     memset(m->regs, 0, sizeof(m->regs));
+    m->next_acc = m->next_gyr = INT64_MAX;
+    memset(m->bank, 0, sizeof(m->bank));
+    m->bank[FIFO_CONFIG5] = FIFO_GE;
     m->regs[0x01] = 4;
     m->regs[0x20] = m->regs[0x21] = 6;
     m->regs[0x28] = 1;
@@ -647,16 +634,22 @@ static uint8_t icm_access(XRingIMU *m, unsigned addr, bool read, uint8_t val)
             break;
         case 0x3d:
             /* The first byte latches the complete counter. */
-            imu_store(r + 0x3d, icm_count(m), r[0x35] & BIT(5));
+            icm_store(r + FIFO_COUNT, icm_count(m), r[INTF_CONFIG0] & COUNT_BE);
             return r[addr];
         case 0x3f:
-            return fifo_pop(m);
+            return icm_fifo_byte(m);
         case 0x7e: /* M_R */
             return m->bank[(r[0x7c] << 8) | r[0x7d]++];
         }
         return val;
     }
     switch (addr) {
+    case PWR_MGMT0:
+    case GYRO_CONFIG0:
+    case ACCEL_CONFIG0:
+        icm_set_rate(r, addr, val, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                     &m->next_acc, &m->next_gyr);
+        break;
     case 0x02: /* SIGNAL_PATH_RESET */
         if (val & BIT(2)) {
             fifo_clear(m);
@@ -719,10 +712,7 @@ static uint8_t bmi_access(XRingIMU *m, unsigned addr, bool read,
     } else if (addr != 0 && addr != 0x21) {
         uint8_t changed = r[addr] ^ val;
 
-        if ((addr == 0x49 && (changed & BIT(4))) ||
-            (!(r[0x49] & BIT(4)) &&
-             ((addr == 0x49 && (changed & 0xc0)) ||
-              (addr == 0x7d && (changed & 6))))) {
+        if (bmi270_fifo_reconfigured(r[0x49], addr, changed)) {
             /* FIFO resets defined by section 4.7.6. */
             fifo_clear(m);
             r[0x1d] &= ~3;
@@ -741,6 +731,9 @@ uint8_t xring_imu_transfer(XRingSSI *bus, uint8_t value, uint32_t frame)
     uint8_t result;
 
     if (!frame) {
+        if (!s->board->bmi270 && !(m->bank[FIFO_CONFIG5] & FIFO_RESUME)) {
+            m->partial = 0;
+        }
         m->command = value;
         return 0xff;
     }
